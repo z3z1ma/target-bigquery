@@ -1118,3 +1118,13 @@ ENV, shows nested object variables and an authentication-free startup check,
 and explains whole-object overrides. Evidence and primary citations:
 `.10x/evidence/2026-11-28-cli-configuration.md`.
 No blocked investigation or release action is included.
+
+### Verified — real offline Meltano selector configuration
+
+Compared current Hub metadata through Meltano 4.4.1 config print/invoke with
+direct CLI on main a29e40a and SDK 0.54.5. Eight profiles completed through each
+path without cloud access: patterns, negation, YAML booleans/lists and JSON ENV
+arrays work. Existing `y` alias differs between Meltano strings and direct SDK
+booleans; README now recommends portable true/false. No runtime fix justified.
+[Evidence and scope](.10x/evidence/2026-11-30-meltano-configuration.md).
+Next gate is repeating the matrix on metadata/SDK upgrades. #150 remains blocked.
