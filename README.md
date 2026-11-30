@@ -232,6 +232,12 @@ boolean strings, comma-separated patterns, or JSON pattern arrays. For example,
 excludes `orders_history`; later matching patterns take precedence. Upsert still
 requires denormalized mode and tap key properties.
 
+For portable selector booleans across Meltano and direct `--config ENV`, use
+`true` or `false`. Short aliases can differ: with Singer SDK 0.54.5, environment
+value `y` becomes `false` in direct CLI mode, while Meltano passes the string
+through and the target interprets it as enabled. Typed JSON/YAML booleans,
+pattern lists, and the pattern examples above are supported.
+
 Multiple `--config` files are applied in order. With `--config ENV`, environment
 values override file values regardless of argument order. An object override
 replaces the whole top-level object: overriding `options` with
