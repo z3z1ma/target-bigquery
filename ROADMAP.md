@@ -1128,3 +1128,19 @@ arrays work. Existing `y` alias differs between Meltano strings and direct SDK
 booleans; README now recommends portable true/false. No runtime fix justified.
 [Evidence and scope](.10x/evidence/2026-11-30-meltano-configuration.md).
 Next gate is repeating the matrix on metadata/SDK upgrades. #150 remains blocked.
+
+### Local correction pending integration — destination ownership
+
+An offline Singer CLI reproduction on main `1e7cdd57` accepted `Foo-Bar` and
+`foo_bar` as separate sinks, appended both to `project.dataset.foo_bar`, and
+emitted STATE. Custom sink table-name collisions reproduced too. A proposed
+per-target-run ownership registry rejects the second raw stream before its client
+construction or destination operations, using the resolved project/dataset/table.
+Existing table naming and same-stream sink reuse remain unchanged.
+
+This is not whole-run atomicity: prior writes and checkpoints are not rolled back.
+It does not coordinate separate runs or reserve generated view/staging names.
+Local regression/review evidence is in
+`.10x/evidence/2026-12-03-destination-ownership.md`. Exact-head CI and authenticated
+normal PR integration remain gates; this entry does not claim a merged correction.
+#150 remains untouched.

@@ -12,6 +12,7 @@ from target_bigquery.core import BaseBigQuerySink, SchemaResolverVersion, Schema
 from target_bigquery.gcs_stage import BigQueryGcsStagingDenormalizedSink
 from target_bigquery.storage_write import BigQueryStorageWriteDenormalizedSink
 from target_bigquery.streaming_insert import BigQueryStreamingInsertDenormalizedSink
+from target_bigquery.target import TargetBigQuery
 
 SINKS = [
     BigQueryBatchJobDenormalizedSink,
@@ -100,7 +101,7 @@ def test_declared_collision_rejected_before_destination_calls(monkeypatch, sink_
     with pytest.raises(ValueError, match="Stream 'orders'.*collision"):
         BaseBigQuerySink.__init__(
             sink,
-            None,
+            TargetBigQuery(config={"project": "project", "dataset": "dataset"}),
             "orders",
             schema_for({"CamelKey": {"type": "integer"}, "camel_key": {"type": "integer"}}),
             [],
