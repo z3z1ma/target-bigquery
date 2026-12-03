@@ -466,7 +466,6 @@ class BaseBigQuerySink(BatchSink):
             self.config.get("credentials_json"),
             self.config["project"],
         )
-        self.client = bigquery_client_factory(self._credentials)
         self.table_opts: dict[str, Any] = {
             "project": self.config["project"],
             "dataset": self.config["dataset"],
@@ -479,6 +478,8 @@ class BaseBigQuerySink(BatchSink):
             "timestamp_format": self.config.get("timestamp_format"),
         }
         self.table = BigQueryTable(name=self.table_name, **self.table_opts)
+        target.claim_destination(stream_name, self.table.project, self.table.dataset, self.table.name)
+        self.client = bigquery_client_factory(self._credentials)
         if self.ingestion_strategy is IngestionStrategy.DENORMALIZED:
             try:
                 self.table.schema_translator.validate_transform_collisions()
