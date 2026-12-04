@@ -436,7 +436,7 @@ class TargetBigQuery(Target):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._destination_owners: dict[tuple[str, str, str], str] = {}
+        self._destination_owners: dict[tuple[str, str, str], tuple[str, str]] = {}
         self.max_parallelism = 1
         (
             self.proc_cls,
@@ -631,17 +631,19 @@ class TargetBigQuery(Target):
             return BigQueryStorageWriteSink
         raise ValueError(f"Unknown method: {method}")
 
-    def claim_destination(self, stream_name: str, project: str, dataset: str, table: str) -> None:
-        """Reserve the resolved destination for one raw stream during this run."""
+    def claim_destination(
+        self, stream_name: str, project: str, dataset: str, table: str, *, kind: str = "table"
+    ) -> None:
+        """Reserve a table or generated view in the shared per-run namespace."""
         destination = (project, dataset, table)
         owner = self._destination_owners.get(destination)
-        if owner is not None and owner != stream_name:
+        if owner is not None and owner != (stream_name, kind):
             raise ValueError(
-                f"Streams {owner!r} and {stream_name!r} resolve to the same BigQuery "
+                f"Streams {owner[0]!r} ({owner[1]}) and {stream_name!r} ({kind}) resolve to the same BigQuery "
                 f"destination {project}.{dataset}.{table}. Use distinct destination names. "
                 "Earlier writes or checkpoints are not rolled back."
             )
-        self._destination_owners[destination] = stream_name
+        self._destination_owners[destination] = (stream_name, kind)
 
     def get_sink(
         self,
