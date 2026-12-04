@@ -1129,11 +1129,11 @@ booleans; README now recommends portable true/false. No runtime fix justified.
 [Evidence and scope](.10x/evidence/2026-11-30-meltano-configuration.md).
 Next gate is repeating the matrix on metadata/SDK upgrades. #150 remains blocked.
 
-### Local correction pending integration — destination ownership
+### Verified — destination ownership (#216)
 
 An offline Singer CLI reproduction on main `1e7cdd57` accepted `Foo-Bar` and
 `foo_bar` as separate sinks, appended both to `project.dataset.foo_bar`, and
-emitted STATE. Custom sink table-name collisions reproduced too. A proposed
+emitted STATE. Custom sink table-name collisions reproduced too. The
 per-target-run ownership registry rejects the second raw stream before its client
 construction or destination operations, using the resolved project/dataset/table.
 Existing table naming and same-stream sink reuse remain unchanged.
@@ -1141,6 +1141,23 @@ Existing table naming and same-stream sink reuse remain unchanged.
 This is not whole-run atomicity: prior writes and checkpoints are not rolled back.
 It does not coordinate separate runs or reserve generated view/staging names.
 Local regression/review evidence is in
-`.10x/evidence/2026-12-03-destination-ownership.md`. Exact-head CI and authenticated
-normal PR integration remain gates; this entry does not claim a merged correction.
-#150 remains untouched.
+`.10x/evidence/2026-12-03-destination-ownership.md`. Merged via
+[#216](https://github.com/z3z1ma/target-bigquery/pull/216) as
+`e98df90661639b47d55d44562d2d6e6f7c0bb094`. Exact post-merge
+[CI 47142981642](https://github.com/z3z1ma/target-bigquery/actions/runs/47142981642)
+passed Python 3.10–3.12. The December 4 audit found zero open PRs and only blocked
+release issue #150; no release action was taken.
+
+### Local correction pending integration — generated view ownership
+
+The December 4 real Singer CLI audit reproduced both registration orders of
+`Foo-Bar` and `foo_bar_view` with fixed ingestion and `generate_view=true`.
+The first order reaches a load targeting a view; the reverse order reaches a
+conflicting CREATE OR REPLACE VIEW request after creating the second table.
+A narrow extension reserves generated view names alongside destination tables
+before second-sink client construction, retaining object kind and raw owner.
+Names, same-stream reuse and disabled/denormalized view behavior are unchanged.
+
+Evidence: `.10x/evidence/2026-12-04-view-ownership.md`. This is per-run ownership,
+not pre-existing object validation, staging-name protection, cross-run coordination
+or rollback. Exact-head CI and normal integration remain required.

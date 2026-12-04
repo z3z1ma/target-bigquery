@@ -479,6 +479,14 @@ class BaseBigQuerySink(BatchSink):
         }
         self.table = BigQueryTable(name=self.table_name, **self.table_opts)
         target.claim_destination(stream_name, self.table.project, self.table.dataset, self.table.name)
+        if self.generate_view:
+            target.claim_destination(
+                stream_name,
+                self.table.project,
+                self.table.dataset,
+                f"{self.table.name}_view",
+                kind="view",
+            )
         self.client = bigquery_client_factory(self._credentials)
         if self.ingestion_strategy is IngestionStrategy.DENORMALIZED:
             try:
