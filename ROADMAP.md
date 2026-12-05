@@ -1148,7 +1148,7 @@ Local regression/review evidence is in
 passed Python 3.10–3.12. The December 4 audit found zero open PRs and only blocked
 release issue #150; no release action was taken.
 
-### Local correction pending integration — generated view ownership
+### Verified — generated view ownership (#217)
 
 The December 4 real Singer CLI audit reproduced both registration orders of
 `Foo-Bar` and `foo_bar_view` with fixed ingestion and `generate_view=true`.
@@ -1160,4 +1160,23 @@ Names, same-stream reuse and disabled/denormalized view behavior are unchanged.
 
 Evidence: `.10x/evidence/2026-12-04-view-ownership.md`. This is per-run ownership,
 not pre-existing object validation, staging-name protection, cross-run coordination
-or rollback. Exact-head CI and normal integration remain required.
+or rollback. Merged via [#217](https://github.com/z3z1ma/target-bigquery/pull/217)
+as `83073a2321dcac13b6d8bbe236ce23d9685ea1d0`. Exact post-merge
+[CI 47366301226](https://github.com/z3z1ma/target-bigquery/actions/runs/47366301226)
+passed the Python 3.10–3.12 full offline matrix. The December 5 audit found zero
+open PRs and only blocked release issue #150.
+
+
+### Local correction pending integration — physical column case collisions
+
+The December 5 offline Singer CLI audit confirms that declared `Foo` and `foo`
+reach an invalid table-create request with empty/quote-only transforms, at the
+root and within scalar/repeated RECORDs. A narrow preflight checks ASCII case
+ambiguity among resolved physical siblings before destination mutation, preserving
+names, JSON document key behavior, and independent RECORD namespaces.
+
+Evidence: `.10x/evidence/2026-12-05-physical-column-case.md`. Existing destination
+`Foo` versus incoming `foo` is a separate unresolved reconciliation gate: the
+audit reproduced an additive duplicate request, but cross-method compatible
+handling has not been proven. No casing migration or renaming is included.
+Exact-head CI, independent review and ordinary integration remain required.

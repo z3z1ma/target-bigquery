@@ -55,6 +55,10 @@ and is not proof that an upstream full refresh succeeded.
   JSON element. Non-finite numeric values and integers outside the supported
   64-bit transport range fail before buffering. Other transports use their own
   serialization path; do not assume identical numeric edge behavior.
+- Declared denormalized physical siblings must have distinct names ignoring ASCII
+  case, even with no name transforms. The check includes repeated RECORD children;
+  it does not fold JSON document keys or rename fields. Existing-destination casing
+  differences remain a separate reconciliation limitation.
 - Nested RECORD names align with record transforms after #164. Existing nested
   schemas require exact compatible names, order, types and modes; incompatible
   tables fail before mutations. See README for explicit migration guidance.
