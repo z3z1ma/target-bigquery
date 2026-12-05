@@ -1096,6 +1096,18 @@ class SchemaTranslator:
 
             def transform(fields: Sequence[SchemaField], path: str) -> list[SchemaField]:
                 names = self._transformed_names((field.name for field in fields), path)
+                # Physical columns are case-insensitive; JSON document keys are not.
+                sources: dict[str, str] = {}
+                ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+                for name in names.values():
+                    key = name.translate(ascii_lower)
+                    if key in sources:
+                        raise ValueError(
+                            f"Physical column case collision at {path}: {sources[key]!r} and "
+                            f"{name!r} differ only by ASCII case. BigQuery column names are "
+                            "case-insensitive. Rename the source fields to distinct names."
+                        )
+                    sources[key] = name
                 result = []
                 for field in fields:
                     definition = dict(field.to_api_repr())
