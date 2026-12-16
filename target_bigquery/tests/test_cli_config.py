@@ -40,12 +40,21 @@ def cli_config(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(TargetBigQuery, "__init__", observe)
     monkeypatch.setattr(core, "bigquery_client_factory", no_api)
     monkeypatch.setattr(storage_write, "storage_client_factory", no_api)
-    yield CliRunner(), observed
+    # Supply EOF via the public file-input option, not a swapped stdin object.
+    # Some Singer SDK versions cache the process stdin when importing the reader.
+    empty_input = tmp_path / "empty.jsonl"
+    empty_input.touch()
+    runner = CliRunner()
+
+    def invoke(command, args, **kwargs):
+        return runner.invoke(command, ["--input", str(empty_input), *args], **kwargs)
+
+    yield invoke, observed
     assert "Config validation failed" not in caplog.text
 
 
 def test_meltano_style_typed_json_config_completes_empty_input(cli_config, tmp_path):
-    runner, observed = cli_config
+    invoke, observed = cli_config
     config = {
         "project": "offline-project",
         "dataset": "offline_dataset",
@@ -58,7 +67,7 @@ def test_meltano_style_typed_json_config_completes_empty_input(cli_config, tmp_p
     }
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config))
-    result = runner.invoke(TargetBigQuery.cli, ["--config", str(path)], input="")
+    result = invoke(TargetBigQuery.cli, ["--config", str(path)])
     assert result.exit_code == 0, result.output
     assert len(observed) == 1
     for key, value in config.items():
@@ -73,11 +82,10 @@ def test_meltano_style_typed_json_config_completes_empty_input(cli_config, tmp_p
 
 
 def test_direct_env_config_casts_scalars_and_nested_json_objects(cli_config):
-    runner, observed = cli_config
-    result = runner.invoke(
+    invoke, observed = cli_config
+    result = invoke(
         TargetBigQuery.cli,
         ["--config", "ENV"],
-        input="",
         env={
             "TARGET_BIGQUERY_PROJECT": "offline-project",
             "TARGET_BIGQUERY_DATASET": "offline_dataset",
@@ -107,7 +115,7 @@ def test_direct_env_config_casts_scalars_and_nested_json_objects(cli_config):
 
 @pytest.mark.parametrize("env_first", [False, True])
 def test_env_overrides_files_in_either_argument_order(cli_config, tmp_path, env_first):
-    runner, observed = cli_config
+    invoke, observed = cli_config
     path = tmp_path / "config.json"
     path.write_text(
         json.dumps(
@@ -120,10 +128,9 @@ def test_env_overrides_files_in_either_argument_order(cli_config, tmp_path, env_
     )
     paths = ["ENV", str(path)] if env_first else [str(path), "ENV"]
     args = [arg for path in paths for arg in ("--config", path)]
-    result = runner.invoke(
+    result = invoke(
         TargetBigQuery.cli,
         args,
-        input="",
         env={
             "TARGET_BIGQUERY_DATASET": "from_env",
             "TARGET_BIGQUERY_OPTIONS": '{"process_pool":false}',
@@ -138,11 +145,10 @@ def test_env_overrides_files_in_either_argument_order(cli_config, tmp_path, env_
 
 
 def test_malformed_env_object_fails_before_target_initialization(cli_config):
-    runner, observed = cli_config
-    result = runner.invoke(
+    invoke, observed = cli_config
+    result = invoke(
         TargetBigQuery.cli,
         ["--config", "ENV"],
-        input="",
         env={
             "TARGET_BIGQUERY_PROJECT": "offline-project",
             "TARGET_BIGQUERY_DATASET": "offline_dataset",
@@ -157,12 +163,11 @@ def test_malformed_env_object_fails_before_target_initialization(cli_config):
 @pytest.mark.parametrize("setting", ["upsert", "overwrite", "dedupe_before_upsert"])
 @pytest.mark.parametrize("pattern", ["orders*,!orders_history", '["orders*", "!orders_history"]'])
 def test_direct_env_preserves_stream_selection_patterns(cli_config, setting, pattern):
-    runner, observed = cli_config
+    invoke, observed = cli_config
     schema = copy.deepcopy(TargetBigQuery.config_jsonschema["properties"][setting])
-    result = runner.invoke(
+    result = invoke(
         TargetBigQuery.cli,
         ["--config", "ENV"],
-        input="",
         env={
             "TARGET_BIGQUERY_PROJECT": "offline-project",
             "TARGET_BIGQUERY_DATASET": "offline_dataset",
@@ -190,11 +195,10 @@ def test_direct_env_preserves_stream_selection_patterns(cli_config, setting, pat
     ],
 )
 def test_direct_env_selection_booleans_keep_their_meaning(cli_config, setting, value, selected):
-    runner, observed = cli_config
-    result = runner.invoke(
+    invoke, observed = cli_config
+    result = invoke(
         TargetBigQuery.cli,
         ["--config", "ENV"],
-        input="",
         env={
             "TARGET_BIGQUERY_PROJECT": "offline-project",
             "TARGET_BIGQUERY_DATASET": "offline_dataset",
@@ -206,13 +210,13 @@ def test_direct_env_selection_booleans_keep_their_meaning(cli_config, setting, v
 
 
 def test_dotenv_stream_pattern_uses_same_cli_parser(cli_config, tmp_path):
-    runner, observed = cli_config
+    invoke, observed = cli_config
     (tmp_path / ".env").write_text(
         "TARGET_BIGQUERY_PROJECT=offline-project\n"
         "TARGET_BIGQUERY_DATASET=offline_dataset\n"
         "TARGET_BIGQUERY_UPSERT=orders*,!orders_history\n"
     )
-    result = runner.invoke(TargetBigQuery.cli, ["--config", "ENV"], input="")
+    result = invoke(TargetBigQuery.cli, ["--config", "ENV"])
     assert result.exit_code == 0, result.output
     assert core.selection_matches(observed[0]["upsert"], "orders_current")
     assert not core.selection_matches(observed[0]["upsert"], "orders_history")
@@ -222,11 +226,10 @@ def test_subclass_environment_prefix_preserves_patterns(cli_config):
     class RenamedTarget(TargetBigQuery):
         name = "target-config-probe"
 
-    runner, observed = cli_config
-    result = runner.invoke(
+    invoke, observed = cli_config
+    result = invoke(
         RenamedTarget.cli,
         ["--config", "ENV"],
-        input="",
         env={
             "TARGET_CONFIG_PROBE_PROJECT": "offline-project",
             "TARGET_CONFIG_PROBE_DATASET": "offline_dataset",
