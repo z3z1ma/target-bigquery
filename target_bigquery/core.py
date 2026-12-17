@@ -452,6 +452,10 @@ class BaseBigQuerySink(BatchSink):
 
     include_sdc_metadata_properties: bool = True
     ingestion_strategy = IngestionStrategy.FIXED
+    _rows_since_merge: int = 0
+    """Rows handed to the writers since the last MERGE into merge_target."""
+    _staging_rotation_pending: bool = False
+    """Whether a checkpoint MERGE dropped the staging table and no new one was created yet."""
 
     def __init__(
         self,
@@ -852,12 +856,25 @@ class BaseBigQuerySink(BatchSink):
             )
             raise
 
+    def start_drain(self) -> dict:
+        """Count the rows of each drained batch, so checkpoints can skip sinks with none."""
+        self._rows_since_merge += self.current_size
+        return super().start_drain()
+
     def pre_state_hook(self) -> None:
         # if we have a merge_target we need to merge the table before writing out state
         # otherwise we might end up with state being moved forward without data being written.
-        if self.merge_target:
+        # A sink that staged no rows since its last merge has an empty staging table, so its
+        # MERGE and staging rotation would do nothing but cost one query job and one table.
+        # The MERGE script drops the staging table. If creating the next one fails, the next
+        # checkpoint creates it without running the MERGE again.
+        if self.merge_target and self._rows_since_merge:
             self.merge_table(bigquery_client=self._get_bigquery_client())
+            self._rows_since_merge = 0
+            self._staging_rotation_pending = True
+        if self._staging_rotation_pending:
             self._create_overwrite_table()
+            self._staging_rotation_pending = False
 
     @staticmethod
     @abstractmethod
@@ -933,8 +950,14 @@ class BaseBigQuerySink(BatchSink):
         # an instance of storage.Client, instead of bigquery.Client
         bigquery_client = self._get_bigquery_client()
         if self.merge_target is not None:
-            # We must merge the temp table into the target table.
-            self.merge_table(bigquery_client=bigquery_client)
+            if self._rows_since_merge:
+                # We must merge the temp table into the target table.
+                self.merge_table(bigquery_client=bigquery_client)
+            else:
+                # Nothing was staged since the last merge: just drop the empty temp table.
+                bigquery_client.delete_table(self.table.as_ref(), not_found_ok=True)
+            self._rows_since_merge = 0
+            self._staging_rotation_pending = False
             self.table = self.merge_target
             self.merge_target = None
         elif self.overwrite_target is not None:
