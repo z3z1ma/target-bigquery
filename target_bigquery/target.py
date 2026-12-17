@@ -850,13 +850,30 @@ class TargetBigQuery(Target):
 
     def _clean_up_sinks(self) -> None:
         """Run end-of-pipe cleanup hooks for all active sinks."""
-        for sink in self._sinks_active.values():
-            cast(BaseBigQuerySink, sink).clean_up()
+        started = time.monotonic()
+        sinks = [cast(BaseBigQuerySink, sink) for sink in self._sinks_active.values()]
+        self.logger.info(
+            "Cleaning up %d sinks (final MERGE/overwrite), %d of them with staged rows to MERGE...",
+            len(sinks),
+            sum(1 for sink in sinks if sink.has_rows_to_merge),
+        )
+        for sink in sinks:
+            sink.clean_up()
+        self.logger.info("Sink clean-up finished in %.0f s.", time.monotonic() - started)
 
     def _run_pre_state_hooks(self) -> None:
         """Run pre-state hooks for all active sinks."""
-        for sink in self._sinks_active.values():
-            cast(BaseBigQuerySink, sink).pre_state_hook()
+        started = time.monotonic()
+        sinks = [cast(BaseBigQuerySink, sink) for sink in self._sinks_active.values()]
+        self.logger.info(
+            "Running pre-state hooks (commit and MERGE) for %d sinks, %d of them with staged rows"
+            " to MERGE...",
+            len(sinks),
+            sum(1 for sink in sinks if sink.has_rows_to_merge),
+        )
+        for sink in sinks:
+            sink.pre_state_hook()
+        self.logger.info("Pre-state hooks finished in %.0f s.", time.monotonic() - started)
 
     def _validate_config(self, *, raise_errors: bool = True) -> list[str]:
         """Don't throw on config validation since our JSON schema doesn't seem to play well with meltano for whatever reason"""

@@ -456,6 +456,7 @@ class BaseBigQuerySink(BatchSink):
     """Rows handed to the writers since the last MERGE into merge_target."""
     _staging_rotation_pending: bool = False
     """Whether a checkpoint MERGE dropped the staging table and no new one was created yet."""
+    merge_target: BigQueryTable | None = None
 
     def __init__(
         self,
@@ -861,6 +862,27 @@ class BaseBigQuerySink(BatchSink):
         self._rows_since_merge += self.current_size
         return super().start_drain()
 
+    @property
+    def has_rows_to_merge(self) -> bool:
+        """Whether rows were staged since the last MERGE into merge_target."""
+        return self.merge_target is not None and self._rows_since_merge > 0
+
+    def _merge_staged_rows(self, bigquery_client: bigquery.Client) -> None:
+        """MERGE the staging table into merge_target and log how many rows were staged.
+
+        Every MERGE logs its row count, at checkpoints and at clean-up, so the counts in the log
+        add up to the rows this sink received.
+        """
+        started = time.monotonic()
+        self.merge_table(bigquery_client=bigquery_client)
+        self.logger.info(
+            "Merged %d staged rows into %s in %.1f s.",
+            self._rows_since_merge,
+            self.merge_target,
+            time.monotonic() - started,
+        )
+        self._rows_since_merge = 0
+
     def pre_state_hook(self) -> None:
         # if we have a merge_target we need to merge the table before writing out state
         # otherwise we might end up with state being moved forward without data being written.
@@ -868,9 +890,8 @@ class BaseBigQuerySink(BatchSink):
         # MERGE and staging rotation would do nothing but cost one query job and one table.
         # The MERGE script drops the staging table. If creating the next one fails, the next
         # checkpoint creates it without running the MERGE again.
-        if self.merge_target and self._rows_since_merge:
-            self.merge_table(bigquery_client=self._get_bigquery_client())
-            self._rows_since_merge = 0
+        if self.has_rows_to_merge:
+            self._merge_staged_rows(self._get_bigquery_client())
             self._staging_rotation_pending = True
         if self._staging_rotation_pending:
             self._create_overwrite_table()
@@ -952,7 +973,7 @@ class BaseBigQuerySink(BatchSink):
         if self.merge_target is not None:
             if self._rows_since_merge:
                 # We must merge the temp table into the target table.
-                self.merge_table(bigquery_client=bigquery_client)
+                self._merge_staged_rows(bigquery_client)
             else:
                 # Nothing was staged since the last merge: just drop the empty temp table.
                 bigquery_client.delete_table(self.table.as_ref(), not_found_ok=True)

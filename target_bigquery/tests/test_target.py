@@ -404,6 +404,7 @@ def test_storage_checkpoint_merges_before_state_and_rotates_destination(monkeypa
     sink.parent = "projects/p/datasets/d/tables/stage0"
     sink.merge_target = object()
     sink._rows_since_merge = 3  # rows staged since the last checkpoint
+    sink.logger = logging.getLogger("checkpoint-test")
     target = make_target({})
     target._latest_state = {"bookmarks": {"orders": {"pos": 1}}}
     target._sinks_active = {"orders": sink}
@@ -599,3 +600,64 @@ def test_clean_up_after_a_failed_staging_rotation_drops_it_without_merging(monke
     assert deleted == ["p.d.orders__stage1"]
     assert sink.merge_target is None
     assert sink._staging_rotation_pending is False
+
+
+def test_every_merge_logs_its_staged_row_count(monkeypatch, caplog):
+    """Checkpoint and clean-up MERGEs both log their row count, so the log adds up."""
+    sink = object.__new__(BigQueryBatchJobDenormalizedSink)
+    sink.merge_target = cast(Any, "p.d.orders")
+    sink.logger = logging.getLogger("merge-log-test")
+    monkeypatch.setattr(sink, "_get_bigquery_client", lambda: None)
+    monkeypatch.setattr(sink, "merge_table", lambda **kwargs: None)
+    monkeypatch.setattr(sink, "_create_overwrite_table", lambda: None)
+    monkeypatch.setattr("singer_sdk.sinks.BatchSink.clean_up", lambda self: None)
+    caplog.set_level(logging.INFO, logger="merge-log-test")
+
+    sink._rows_since_merge = 7
+    sink.pre_state_hook()
+    sink._rows_since_merge = 3
+    sink.clean_up()
+
+    merged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Merged ")]
+    assert [message.rsplit(" in ", 1)[0] for message in merged] == [
+        "Merged 7 staged rows into p.d.orders",
+        "Merged 3 staged rows into p.d.orders",
+    ]
+    assert sink._rows_since_merge == 0
+
+
+def test_hooks_log_how_many_sinks_have_rows_to_merge(caplog):
+    """The checkpoint and clean-up logs say how many sinks have staged rows to MERGE."""
+    from types import SimpleNamespace
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_sink(name: str, has_rows: bool) -> Any:
+        return SimpleNamespace(
+            has_rows_to_merge=has_rows,
+            pre_state_hook=lambda: calls.append(("pre_state_hook", name)),
+            clean_up=lambda: calls.append(("clean_up", name)),
+        )
+
+    target = object.__new__(TargetBigQuery)
+    target._sinks_active = {"a": fake_sink("a", True), "b": fake_sink("b", False)}
+    caplog.set_level(logging.INFO)
+
+    target._run_pre_state_hooks()
+    target._clean_up_sinks()
+
+    assert calls == [
+        ("pre_state_hook", "a"),
+        ("pre_state_hook", "b"),
+        ("clean_up", "a"),
+        ("clean_up", "b"),
+    ]
+    messages = [record.getMessage() for record in caplog.records]
+    assert (
+        "Running pre-state hooks (commit and MERGE) for 2 sinks, 1 of them with staged rows"
+        " to MERGE..." in messages
+    )
+    assert (
+        "Cleaning up 2 sinks (final MERGE/overwrite), 1 of them with staged rows to MERGE..."
+        in messages
+    )
