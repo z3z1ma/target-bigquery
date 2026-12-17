@@ -394,8 +394,11 @@ class TargetBigQuery(Target):
             description=(
                 "This option is only used if `upsert` is enabled for a stream. The selection"
                 " criteria for the stream's candidacy is the same as upsert. If the stream is"
-                " marked for deduping before upsert, we will create a _session scoped temporary"
-                " table during the merge transaction to dedupe the ingested records. This is useful"
+                " marked for deduping before upsert, the MERGE reads one staged record per key: the"
+                " one with the latest `_sdc_extracted_at`, then the latest `_sdc_received_at`, where"
+                " a missing value counts as older than any other. If records tie on both, or the"
+                " stream has neither column, the MERGE reads one of the tied records, and which one"
+                " is not defined. This is useful"
                 " for streams that are not unique on the key properties during an ingest but are"
                 " unique in the source system. Data lake ingestion is often a good example of this"
                 " where the same unique record may exist in the lake at different points in time"

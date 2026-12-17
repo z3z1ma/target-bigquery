@@ -10,15 +10,17 @@ from singer_sdk.exceptions import MissingKeyPropertiesError
 from target_bigquery.tests.test_core_pure import FakeBigQueryClient, make_merge_sink, make_sink
 
 
-def merge_sql(*, dedupe=False, keys=("id", "tenant")):
-    sink = make_merge_sink(
-        {
-            "id": {"type": ["integer", "null"]},
-            "tenant": {"type": ["string", "null"]},
-            "value": {"type": ["string", "null"]},
-            "_sdc_deleted_at": {"type": ["string", "null"]},
-        }
-    )
+def merge_sql(*, dedupe=False, keys=("id", "tenant"), metadata=True):
+    properties = {
+        "id": {"type": ["integer", "null"]},
+        "tenant": {"type": ["string", "null"]},
+        "value": {"type": ["string", "null"]},
+        "_sdc_deleted_at": {"type": ["string", "null"]},
+    }
+    if metadata:
+        properties["_sdc_extracted_at"] = {"type": ["string", "null"], "format": "date-time"}
+        properties["_sdc_received_at"] = {"type": ["string", "null"], "format": "date-time"}
+    sink = make_merge_sink(properties)
     sink._key_properties = list(keys)
     sink._config["dedupe_before_upsert"] = dedupe
     client = FakeBigQueryClient(
@@ -89,30 +91,85 @@ def test_replay_does_not_insert_another_nullable_key():
         assert db.execute("SELECT * FROM destination").fetchall() == [(None, "a", "first")]
 
 
-def test_dedup_groups_nullable_composite_keys_before_merge():
-    sql = merge_sql(dedupe=True)
-    window = re.search(r"ROW_NUMBER\(\) OVER \((.*?)\) = 1", sql).group(1)
-    assert (
-        window
-        == "PARTITION BY `id`, `tenant` ORDER BY _sdc_extracted_at DESC, _sdc_received_at DESC"
-    )
+def dedupe_window(sql):
+    return re.search(r"ROW_NUMBER\(\) OVER \((.*?)\) = 1", sql).group(1)
+
+
+def kept_rows(
+    window, staged, columns=("id", "tenant", "value", "_sdc_extracted_at", "_sdc_received_at")
+):
+    """Run the MERGE source's window over ``staged`` rows, as BigQuery's QUALIFY would."""
     with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE staging (id, tenant, value, _sdc_extracted_at, _sdc_received_at)")
-        db.executemany(
-            "INSERT INTO staging VALUES (?, ?, ?, ?, ?)",
-            [
-                (None, "a", "old", 1, 1),
-                (None, "a", "new", 2, 2),
-                (None, "b", "other", 1, 1),
-            ],
-        )
-        rows = db.execute(
+        db.execute(f"CREATE TABLE staging ({', '.join(columns)})")
+        db.executemany(f"INSERT INTO staging VALUES ({', '.join('?' * len(columns))})", staged)
+        return db.execute(
             f"SELECT id, tenant, value FROM (SELECT *, ROW_NUMBER() OVER ({window}) AS n "
             "FROM staging) WHERE n = 1 ORDER BY tenant"
         ).fetchall()
+
+
+def test_dedup_groups_nullable_composite_keys_before_merge():
+    sql = merge_sql(dedupe=True)
+    window = dedupe_window(sql)
+    assert window == (
+        "PARTITION BY `id`, `tenant` ORDER BY `_sdc_extracted_at` DESC NULLS LAST,"
+        " `_sdc_received_at` DESC NULLS LAST"
+    )
+    rows = kept_rows(
+        window,
+        [
+            (None, "a", "old", 1, 1),
+            (None, "a", "new", 2, 2),
+            (None, "b", "other", 1, 1),
+        ],
+    )
     assert rows == [(None, "a", "new"), (None, "b", "other")]
     assert "ROW_NUMBER" not in merge_sql(dedupe=False)
-    assert "USING `orders__tmp` AS source" in sql
+    assert "USING (SELECT * FROM `project`.`analytics`.`orders__tmp` WHERE TRUE QUALIFY" in sql
+
+
+def test_dedup_ranks_missing_timestamps_below_present_ones():
+    window = dedupe_window(merge_sql(dedupe=True))
+    rows = kept_rows(
+        window,
+        [
+            (1, "a", "no timestamps", None, None),
+            (1, "a", "extracted", 1, None),
+            (1, "b", "extracted only", 2, None),
+            (1, "b", "extracted and received", 2, 1),
+        ],
+    )
+    assert rows == [(1, "a", "extracted"), (1, "b", "extracted and received")]
+
+
+@pytest.mark.parametrize(
+    "timestamps", [(5, 5), (None, None)], ids=["equal timestamps", "missing timestamps"]
+)
+def test_dedup_keeps_one_of_the_tied_rows_without_choosing_which(timestamps):
+    window = dedupe_window(merge_sql(dedupe=True))
+    # The window orders by the two metadata columns and nothing else, so tied rows have no
+    # defined winner, and the test accepts either.
+    assert window.endswith(
+        "ORDER BY `_sdc_extracted_at` DESC NULLS LAST, `_sdc_received_at` DESC NULLS LAST"
+    )
+    staged = [(1, "a", "first", *timestamps), (1, "a", "second", *timestamps)]
+    for order in (staged, staged[::-1]):
+        rows = kept_rows(window, order)
+        assert len(rows) == 1
+        assert rows[0] in {(1, "a", "first"), (1, "a", "second")}
+
+
+def test_dedup_without_metadata_columns_keeps_one_row_per_key():
+    window = dedupe_window(merge_sql(dedupe=True, metadata=False))
+    assert window == "PARTITION BY `id`, `tenant`"
+    rows = kept_rows(
+        window,
+        [(1, "a", "first"), (1, "a", "second"), (1, "b", "other")],
+        columns=("id", "tenant", "value"),
+    )
+    assert len(rows) == 2
+    assert rows[0] in {(1, "a", "first"), (1, "a", "second")}
+    assert rows[1] == (1, "b", "other")
 
 
 @pytest.mark.parametrize("fixed", [False, True])

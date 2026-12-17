@@ -57,6 +57,9 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fi
 
 from target_bigquery.constants import DEFAULT_SCHEMA, SDC_FIELDS
 
+MERGE_ORDERING_COLUMNS = ("_sdc_extracted_at", "_sdc_received_at")
+"""Columns that pick the latest of several staged rows with one key, most significant first."""
+
 
 class IngestionStrategy(Enum):
     FIXED = "fixed-schema"
@@ -721,6 +724,26 @@ class BaseBigQuerySink(BatchSink):
             self.stream_name,
         )
 
+    def _deduplicated_staging(self, key_properties: Sequence[str], columns: set[str]) -> str:
+        """The staging table as a MERGE source with one row per key: the one extracted last.
+
+        MERGE fails when two source rows match one target row, and the staging table holds
+        two rows with one key when the source does not enforce that key. A row with a NULL
+        ordering column counts as older than one with a value. When rows tie on every
+        ordering column, or the staging table has none of them, ROW_NUMBER() keeps one of
+        the tied rows, and which one is not defined.
+        """
+        window = "PARTITION BY " + ", ".join(f"`{key}`" for key in key_properties)
+        order_by = [
+            f"`{column}` DESC NULLS LAST" for column in MERGE_ORDERING_COLUMNS if column in columns
+        ]
+        if order_by:
+            window += " ORDER BY " + ", ".join(order_by)
+        return (
+            f"(SELECT * FROM {self.table.get_escaped_name()} "
+            f"WHERE TRUE QUALIFY ROW_NUMBER() OVER ({window}) = 1)"
+        )
+
     @property
     def table_name(self) -> str:
         """Returns the table name."""
@@ -873,18 +896,6 @@ class BaseBigQuerySink(BatchSink):
             raise RuntimeError("merge_table called without a merge target")
 
         target = bigquery_client.get_table(merge_target.as_ref())
-        ordering_columns = ["_sdc_extracted_at", "_sdc_received_at"]
-        tmp, ctas_tmp = None, "SELECT 1 AS _no_op"
-        if self._is_dedupe_before_upsert_candidate():
-            # We can't use MERGE with a non-unique key, so we need to dedupe the temp table into
-            # a _SESSION scoped intermediate table.
-            tmp = f"{merge_target.name}__tmp"
-            dedupe_query = (
-                f"SELECT * FROM {self.table.get_escaped_name()} "
-                f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {', '.join(f'`{p}`' for p in self.key_properties)} "
-                f"ORDER BY {', '.join(f'{c} DESC' for c in ordering_columns)}) = 1"
-            )
-            ctas_tmp = f"CREATE OR REPLACE TEMP TABLE `{tmp}` AS {dedupe_query}"
         source_columns = {
             field.name for field in self.table.get_resolved_schema(self.apply_transforms)
         }
@@ -899,8 +910,13 @@ class BaseBigQuerySink(BatchSink):
             raise RuntimeError(
                 "merge_table key properties missing from shared schema: " + ", ".join(missing_keys)
             )
+        source = (
+            self._deduplicated_staging(key_properties, source_columns)
+            if self._is_dedupe_before_upsert_candidate()
+            else f"`{self.table}`"
+        )
         merge_clause = (
-            f"MERGE `{merge_target}` AS target USING `{tmp or self.table}` AS source ON "
+            f"MERGE `{merge_target}` AS target USING {source} AS source ON "
             + " AND ".join(
                 f"(target.`{field}` = source.`{field}` OR "
                 f"(target.`{field}` IS NULL AND source.`{field}` IS NULL))"
@@ -921,7 +937,7 @@ class BaseBigQuerySink(BatchSink):
         matched_clause = f"WHEN MATCHED THEN {update_clause} " if update_clause else ""
         self._run_query(
             bigquery_client,
-            f"{ctas_tmp}; {merge_clause} "
+            f"{merge_clause} "
             f"{matched_clause}"
             f"WHEN NOT MATCHED THEN {insert_clause}; "
             f"DROP TABLE IF EXISTS {self.table.get_escaped_name()};",

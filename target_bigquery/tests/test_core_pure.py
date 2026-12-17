@@ -1115,3 +1115,52 @@ def test_default_staging_rotations_generate_new_full_uuid_names(monkeypatch, met
         sink._create_overwrite_table()
     assert created == [f"orders__20261117000000__{identifier}" for identifier in identifiers]
     assert len(set(created)) == 3
+
+
+def make_dedupe_merge_sql(dedupe_before_upsert, properties=None):
+    sink = make_merge_sink(
+        properties
+        or {
+            "id": {"type": ["integer", "null"]},
+            "value": {"type": ["string", "null"]},
+            "_sdc_extracted_at": {"type": ["string", "null"], "format": "date-time"},
+            "_sdc_received_at": {"type": ["string", "null"], "format": "date-time"},
+        }
+    )
+    sink._config["dedupe_before_upsert"] = dedupe_before_upsert
+    merge_target = cast(BigQueryTable, sink.merge_target)
+    target_table = bigquery.Table(
+        merge_target.as_ref(),
+        schema=[bigquery.SchemaField("id", "INTEGER"), bigquery.SchemaField("value", "STRING")],
+    )
+    client = FakeBigQueryClient(target_table)
+    sink.merge_table(cast(Any, client))
+    return client.queries[0]
+
+
+def test_merge_table_dedupes_staged_rows_in_the_merge_source():
+    sql = make_dedupe_merge_sql(True)
+
+    assert (
+        "USING (SELECT * FROM `project`.`analytics`.`orders__tmp` WHERE TRUE QUALIFY ROW_NUMBER()"
+        " OVER (PARTITION BY `id` ORDER BY `_sdc_extracted_at` DESC NULLS LAST,"
+        " `_sdc_received_at` DESC NULLS LAST) = 1)"
+        " AS source ON " in sql
+    )
+    assert "TEMP TABLE" not in sql
+    assert sql.rstrip().endswith("DROP TABLE IF EXISTS `project`.`analytics`.`orders__tmp`;")
+
+
+def test_merge_table_reads_the_staging_table_without_dedupe():
+    sql = make_dedupe_merge_sql(False)
+
+    assert "USING `project.analytics.orders__tmp` AS source ON " in sql
+    assert "ROW_NUMBER" not in sql
+
+
+def test_merge_table_dedupes_staged_rows_without_metadata_columns():
+    sql = make_dedupe_merge_sql(
+        True, {"id": {"type": ["integer", "null"]}, "value": {"type": ["string", "null"]}}
+    )
+
+    assert "QUALIFY ROW_NUMBER() OVER (PARTITION BY `id`) = 1)" in sql
