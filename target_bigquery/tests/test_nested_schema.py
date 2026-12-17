@@ -132,7 +132,7 @@ class Client:
         self.failure = failure
         self.events = []
 
-    def get_table(self, ref):
+    def get_table(self, ref, retry=None, timeout=None):
         self.events.append(("get", ref.table_id))
         if self.failure:
             raise self.failure

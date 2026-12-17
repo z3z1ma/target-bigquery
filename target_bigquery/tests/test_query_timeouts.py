@@ -20,7 +20,7 @@ class Client:
         self.job_id = "job-123"
         self.location = "US"
 
-    def get_table(self, ref):
+    def get_table(self, ref, retry=None, timeout=None):
         return bigquery.Table(ref, schema=[bigquery.SchemaField("id", "INTEGER")])
 
     def query(self, sql, *, timeout, job_id, job_retry):
