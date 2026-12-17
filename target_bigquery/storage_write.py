@@ -45,6 +45,14 @@ logger = logging.getLogger(__name__)
 # Stream specific constant
 MAX_IN_FLIGHT = 15
 """Maximum number of concurrent requests per worker be processed by grpc before awaiting."""
+MAX_OPEN_STREAMS_PER_WORKER = 4
+"""Maximum number of AppendRows streams a worker keeps open at once.
+
+All workers share one BigQueryWriteClient, so all their AppendRows calls share one HTTP/2
+connection, and bigquerystorage.googleapis.com allows 100 concurrent streams on it. gRPC
+queues a stream past that limit without an error or a deadline, so an append on it never
+gets a response. Keep MAX_OPEN_STREAMS_PER_WORKER times the number of workers well below 100.
+"""
 
 Dispatcher = Callable[[types.AppendRowsRequest], writer.AppendRowsFuture]
 StreamComponents = tuple[str, writer.AppendRowsStream, Dispatcher]
@@ -290,6 +298,11 @@ class StorageWriteBatchWorker(BaseWorker):
         """Return cached stream components for the job, refreshing closed streams."""
         components = self.cache.get(job.parent)
         if components is None or components[1]._closed:
+            if len(self.cache) >= MAX_OPEN_STREAMS_PER_WORKER:
+                # Settle the appends still in flight, then give their streams back.
+                self.wait(drain=True)
+                self.close_cached_streams()
+                self.cache.clear()
             components = self.get_stream_components(client, job)
             self.cache[job.parent] = components
             self.offsets[job.parent] = 0

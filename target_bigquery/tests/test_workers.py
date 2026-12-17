@@ -510,6 +510,35 @@ def test_get_stream_components_for_job_refreshes_missing_or_closed_streams():
     assert worker.cache["parent"] == replacement
 
 
+def test_get_stream_components_for_job_closes_streams_at_the_open_stream_limit():
+    worker = object.__new__(storage_write.StorageWriteBatchWorker)
+    worker.cache = {}
+    worker.offsets = {}
+    events: list[str] = []
+    worker.wait = lambda drain=False: events.append(f"wait drain={drain}")
+    worker.close_cached_streams = lambda: events.append(f"close {sorted(worker.cache)}")
+    worker.get_stream_components = lambda client, job: (
+        f"stream-{job.parent}",
+        SimpleNamespace(_closed=False),
+        lambda request: request,
+    )
+    limit = storage_write.MAX_OPEN_STREAMS_PER_WORKER
+    parents = [f"t{i}" for i in range(limit)]
+
+    for parent in parents:
+        worker._get_stream_components_for_job(object(), SimpleNamespace(parent=parent))
+    # A job for a table that already has an open stream reuses it.
+    worker._get_stream_components_for_job(object(), SimpleNamespace(parent=parents[0]))
+    assert events == []
+    assert len(worker.cache) == limit
+
+    worker._get_stream_components_for_job(object(), SimpleNamespace(parent="new"))
+
+    assert events == ["wait drain=True", f"close {sorted(parents)}"]
+    assert list(worker.cache) == ["new"]
+    assert worker.offsets["new"] == 0
+
+
 def test_storage_write_worker_factory_selects_stream_or_batch_worker():
     stream_worker_cls = storage_write.BigQueryStorageWriteSink.worker_cls_factory(
         Process,
