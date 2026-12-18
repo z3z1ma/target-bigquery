@@ -443,6 +443,8 @@ def test_storage_checkpoint_merges_before_state_and_rotates_destination(monkeypa
     sink.table = SimpleNamespace(project="p", dataset="d", name="stage0")
     sink.parent = "projects/p/datasets/d/tables/stage0"
     sink.merge_target = object()
+    sink._rows_since_merge = 3  # rows staged since the last checkpoint
+    sink.logger = logging.getLogger("checkpoint-test")
     target = make_target({})
     target._latest_state = {"bookmarks": {"orders": {"pos": 1}}}
     target._sinks_active = {"orders": sink}
@@ -492,6 +494,7 @@ def test_storage_checkpoint_merges_before_state_and_rotates_destination(monkeypa
         sink.process_batch({})
         assert jobs[0].parent == "projects/p/datasets/d/tables/stage1"
         events.clear()
+        sink._rows_since_merge = 1  # process_batch above staged rows into stage1
         target.drain_all()
         assert events == ["commit", "merge", "rotate", "state"]
         assert sink.parent == "projects/p/datasets/d/tables/stage2"
@@ -507,3 +510,194 @@ def test_storage_fixed_checkpoint_does_not_merge(monkeypatch):
     sink.pre_state_hook()
     assert events == ["commit"]
     assert sink.parent == "projects/p/datasets/d/tables/fixed"
+
+
+def test_checkpoint_skips_merge_for_sinks_without_new_rows(monkeypatch):
+    """A checkpoint merges and rotates only sinks that staged rows since their last merge."""
+    from types import SimpleNamespace
+
+    from target_bigquery.batch_job import BigQueryBatchJobDenormalizedSink
+
+    events = []
+    sink = object.__new__(BigQueryBatchJobDenormalizedSink)
+    sink.merge_target = "p.d.orders"
+    sink.logger = logging.getLogger("checkpoint-test")
+    monkeypatch.setattr(sink, "_get_bigquery_client", lambda: None)
+    monkeypatch.setattr(sink, "merge_table", lambda **kwargs: events.append("merge"))
+    monkeypatch.setattr(sink, "_create_overwrite_table", lambda: events.append("rotate"))
+
+    sink.pre_state_hook()
+    assert events == []
+
+    monkeypatch.setattr("singer_sdk.sinks.core.Sink.start_drain", lambda self: {})
+    sink._batch_records_read = 7
+    sink.start_drain()
+    sink.pre_state_hook()
+    assert events == ["merge", "rotate"]
+    assert sink._rows_since_merge == 0
+
+    sink.pre_state_hook()
+    assert events == ["merge", "rotate"]
+
+    deleted = []
+    client = SimpleNamespace(delete_table=lambda ref, not_found_ok: deleted.append(str(ref)))
+    sink.table = SimpleNamespace(as_ref=lambda: "p.d.orders__stage")
+    monkeypatch.setattr(sink, "_get_bigquery_client", lambda: client)
+    monkeypatch.setattr("singer_sdk.sinks.BatchSink.clean_up", lambda self: None)
+    sink.clean_up()
+    assert events == ["merge", "rotate"]
+    assert deleted == ["p.d.orders__stage"]
+    assert sink.merge_target is None
+
+
+def test_checkpoint_retry_creates_the_staging_table_without_merging_again(monkeypatch):
+    """MERGE succeeds, creating the next staging table fails, and the next checkpoint
+    creates it without a second MERGE before it emits STATE."""
+    from types import SimpleNamespace
+
+    events = []
+    sink = object.__new__(BigQueryStorageWriteDenormalizedSink)
+    sink._config = {}
+    sink.table = SimpleNamespace(project="p", dataset="d", name="stage0")
+    sink.parent = "projects/p/datasets/d/tables/stage0"
+    sink.merge_target = object()
+    sink._rows_since_merge = 3
+    sink.logger = logging.getLogger("checkpoint-test")
+    target = make_target({})
+    target._latest_state = {"bookmarks": {"orders": {"pos": 1}}}
+    target._sinks_active = {"orders": sink}
+    target.max_parallelism = 1
+    target.error_notification = FakeNotification()
+    names = iter(["stage1", "stage2"])
+
+    def rotate():
+        # Like _create_overwrite_table, point at the new name before creating it.
+        sink.table = SimpleNamespace(project="p", dataset="d", name=next(names))
+        events.append(f"create {sink.table.name}")
+        if sink.table.name == "stage1":
+            raise RuntimeError("create failed")
+
+    monkeypatch.setattr(sink, "commit_streams", lambda: events.append("commit"))
+    monkeypatch.setattr(sink, "_get_bigquery_client", lambda: None)
+    monkeypatch.setattr(sink, "merge_table", lambda **kwargs: events.append("merge"))
+    monkeypatch.setattr(sink, "_create_overwrite_table", rotate)
+    monkeypatch.setattr(target, "_drain_all", lambda *args: None)
+    monkeypatch.setattr(target, "_join_workers", lambda: None)
+    monkeypatch.setattr(target, "_write_state_message", lambda state: events.append("state"))
+    monkeypatch.setattr(target, "_reset_max_record_age", lambda: None)
+
+    with pytest.raises(RuntimeError, match="create failed"):
+        target.drain_all()
+    assert events == ["commit", "merge", "create stage1"]
+
+    events.clear()
+    target.drain_all()
+    assert events == ["commit", "create stage2", "state"]
+    assert sink.parent == "projects/p/datasets/d/tables/stage2"
+
+    # The next Storage Write job goes to the staging table the retry created.
+    jobs = []
+    sink.enqueue_job = jobs.append
+    sink.template = object()
+    sink.proto_rows = object()
+    sink.stream_notifier = object()
+    sink.increment_jobs_enqueued = lambda: None
+    sink.process_batch({})
+    assert jobs[0].parent == "projects/p/datasets/d/tables/stage2"
+
+    events.clear()
+    target.drain_all()
+    assert events == ["commit", "state"]
+
+
+def test_clean_up_after_a_failed_staging_rotation_drops_it_without_merging(monkeypatch):
+    from types import SimpleNamespace
+
+    from target_bigquery.batch_job import BigQueryBatchJobDenormalizedSink
+
+    events = []
+    deleted = []
+    sink = object.__new__(BigQueryBatchJobDenormalizedSink)
+    sink.merge_target = "p.d.orders"
+    sink._rows_since_merge = 2
+    sink.logger = logging.getLogger("checkpoint-test")
+    client = SimpleNamespace(delete_table=lambda ref, not_found_ok: deleted.append(str(ref)))
+
+    def rotate():
+        sink.table = SimpleNamespace(as_ref=lambda: "p.d.orders__stage1")
+        raise RuntimeError("create failed")
+
+    monkeypatch.setattr(sink, "_get_bigquery_client", lambda: client)
+    monkeypatch.setattr(sink, "merge_table", lambda **kwargs: events.append("merge"))
+    monkeypatch.setattr(sink, "_create_overwrite_table", rotate)
+    monkeypatch.setattr("singer_sdk.sinks.BatchSink.clean_up", lambda self: None)
+
+    with pytest.raises(RuntimeError, match="create failed"):
+        sink.pre_state_hook()
+    sink.clean_up()
+
+    assert events == ["merge"]
+    assert deleted == ["p.d.orders__stage1"]
+    assert sink.merge_target is None
+    assert sink._staging_rotation_pending is False
+
+
+def test_every_merge_logs_its_staged_row_count(monkeypatch, caplog):
+    """Checkpoint and clean-up MERGEs both log their row count, so the log adds up."""
+    sink = object.__new__(BigQueryBatchJobDenormalizedSink)
+    sink.merge_target = cast(Any, "p.d.orders")
+    sink.logger = logging.getLogger("merge-log-test")
+    monkeypatch.setattr(sink, "_get_bigquery_client", lambda: None)
+    monkeypatch.setattr(sink, "merge_table", lambda **kwargs: None)
+    monkeypatch.setattr(sink, "_create_overwrite_table", lambda: None)
+    monkeypatch.setattr("singer_sdk.sinks.BatchSink.clean_up", lambda self: None)
+    caplog.set_level(logging.INFO, logger="merge-log-test")
+
+    sink._rows_since_merge = 7
+    sink.pre_state_hook()
+    sink._rows_since_merge = 3
+    sink.clean_up()
+
+    merged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Merged ")]
+    assert [message.rsplit(" in ", 1)[0] for message in merged] == [
+        "Merged 7 staged rows into p.d.orders",
+        "Merged 3 staged rows into p.d.orders",
+    ]
+    assert sink._rows_since_merge == 0
+
+
+def test_hooks_log_how_many_sinks_have_rows_to_merge(caplog):
+    """The checkpoint and clean-up logs say how many sinks have staged rows to MERGE."""
+    from types import SimpleNamespace
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_sink(name: str, has_rows: bool) -> Any:
+        return SimpleNamespace(
+            has_rows_to_merge=has_rows,
+            pre_state_hook=lambda: calls.append(("pre_state_hook", name)),
+            clean_up=lambda: calls.append(("clean_up", name)),
+        )
+
+    target = object.__new__(TargetBigQuery)
+    target._sinks_active = {"a": fake_sink("a", True), "b": fake_sink("b", False)}
+    caplog.set_level(logging.INFO)
+
+    target._run_pre_state_hooks()
+    target._clean_up_sinks()
+
+    assert calls == [
+        ("pre_state_hook", "a"),
+        ("pre_state_hook", "b"),
+        ("clean_up", "a"),
+        ("clean_up", "b"),
+    ]
+    messages = [record.getMessage() for record in caplog.records]
+    assert (
+        "Running pre-state hooks (commit and MERGE) for 2 sinks, 1 of them with staged rows"
+        " to MERGE..." in messages
+    )
+    assert (
+        "Cleaning up 2 sinks (final MERGE/overwrite), 1 of them with staged rows to MERGE..."
+        in messages
+    )

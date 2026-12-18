@@ -10,6 +10,8 @@ from target_bigquery.target import TargetBigQuery
 
 
 class StagedSink:
+    has_rows_to_merge = False
+
     def __init__(self, overwrite, *, fail_cleanup=False):
         self.overwrite_target = object() if overwrite else None
         self.fail_cleanup = fail_cleanup

@@ -235,6 +235,9 @@ class BigQueryGcsStagingSink(BaseBigQuerySink):
             raise
         self.uris = []
         self._load_job_id = None
+        # The staging table now holds rows the merge target lacks, even if their batch was
+        # counted before an earlier merge.
+        self._rows_since_merge = max(self._rows_since_merge, 1)
         self.logger.info("Data loaded successfully")
 
     def pre_state_hook(self) -> None:

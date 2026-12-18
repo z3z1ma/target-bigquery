@@ -72,6 +72,7 @@ def test_query_failure_does_not_emit_state_or_clear_staging(
     sink.overwrite_target = None
     if operation == "overwrite":
         sink.overwrite_target, sink.merge_target = sink.merge_target, None
+    sink._rows_since_merge = 1  # rows staged since the last checkpoint
     staging, merge, overwrite = sink.table, sink.merge_target, sink.overwrite_target
     client = Client(failure)
     sink.logger = logging.getLogger("query-test")
