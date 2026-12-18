@@ -539,6 +539,67 @@ def test_get_stream_components_for_job_closes_streams_at_the_open_stream_limit()
     assert worker.offsets["new"] == 0
 
 
+def test_stream_eviction_settles_and_reports_appends_before_opening_a_replacement():
+    events: list[str] = []
+
+    class Notifier(FakeNotifier):
+        def __init__(self, name: str) -> None:
+            super().__init__()
+            self.name = name
+
+        def send(self, message: tuple[Exception, str] | bool | str) -> None:
+            super().send(message)
+            events.append(self.name)
+
+    class Future(FakeFuture):
+        def result(self, *, timeout) -> types.AppendRowsResponse | None:
+            events.append("result")
+            return super().result(timeout=timeout)
+
+    class Stream(FakeStream):
+        def close(self) -> None:
+            events.append("close")
+            super().close()
+
+    def open_replacement(client, job):
+        events.append("open")
+        return "stream-new", Stream(), lambda request: request
+
+    limit = storage_write.MAX_OPEN_STREAMS_PER_WORKER
+    worker = object.__new__(storage_write.StorageWriteBatchWorker)
+    worker.ext_id = "worker-a"
+    worker.error_notifier = Notifier("error")
+    worker.job_notifier = Notifier("job done")
+    worker.get_stream_components = open_replacement
+    worker.cache = {
+        f"t{i}": (f"stream-{i}", Stream(), lambda request: request) for i in range(limit)
+    }
+    worker.offsets = {f"t{i}": 0 for i in range(limit)}
+    failure = RuntimeError("append failed")
+    worker.awaiting = [
+        storage_write.PendingAppend(Future(), "stream-0", 7, None, 3),
+        storage_write.PendingAppend(Future(failure), "stream-1", 7, None, 5),
+    ]
+
+    worker._get_stream_components_for_job(object(), SimpleNamespace(parent="new"))
+
+    # Both appends settle and the failure is reported before any stream closes or opens.
+    assert events == [
+        "result",
+        "job done",
+        "result",
+        "error",
+        "job done",
+        *["close"] * limit,
+        "open",
+    ]
+    assert worker.awaiting == []
+    error, message = first_error_message(worker.error_notifier)
+    assert error is failure
+    assert "stream=stream-1, offset=None, row_count=5" in message
+    assert list(worker.cache) == ["new"]
+
+
 @pytest.mark.parametrize("max_workers", [26, 100])
 def test_storage_write_thread_pool_keeps_its_streams_under_the_connection_limit(max_workers):
     target = object.__new__(TargetBigQuery)
