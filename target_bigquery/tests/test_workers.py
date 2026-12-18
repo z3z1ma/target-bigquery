@@ -539,6 +539,44 @@ def test_get_stream_components_for_job_closes_streams_at_the_open_stream_limit()
     assert worker.offsets["new"] == 0
 
 
+@pytest.mark.parametrize("max_workers", [26, 100])
+def test_storage_write_thread_pool_keeps_its_streams_under_the_connection_limit(max_workers):
+    target = object.__new__(TargetBigQuery)
+    target._config = {"method": "storage_write_api", "options": {"max_workers": max_workers}}
+    target.par_typ = ParType.THREAD
+    open_streams: set[str] = set()
+    peak = 0
+    workers = []
+    for index in range(target.worker_limit):
+        worker = object.__new__(storage_write.StorageWriteBatchWorker)
+        worker.cache, worker.offsets = {}, {}
+        worker.wait = lambda drain=False: None
+
+        def close(worker=worker) -> None:
+            open_streams.difference_update(name for name, _, _ in worker.cache.values())
+
+        def open_stream(client, job, index=index):
+            name = f"worker-{index}-{job.parent}"
+            open_streams.add(name)
+            return name, SimpleNamespace(_closed=False), lambda request: request
+
+        worker.close_cached_streams = close
+        worker.get_stream_components = open_stream
+        workers.append(worker)
+
+    # Every worker writes to every table, the worst case for the per-worker caches.
+    for table in range(50):
+        for worker in workers:
+            worker._get_stream_components_for_job(object(), SimpleNamespace(parent=f"t{table}"))
+            peak = max(peak, len(open_streams))
+
+    per_worker = storage_write.MAX_OPEN_STREAMS_PER_WORKER
+    assert peak == storage_write.MAX_THREAD_WORKERS * per_worker
+    # Each worker can also have one unary call in flight, and the main thread commits.
+    worst_case = storage_write.MAX_THREAD_WORKERS * (per_worker + 1) + 1
+    assert worst_case < storage_write.MAX_CONCURRENT_STREAMS
+
+
 def test_storage_write_worker_factory_selects_stream_or_batch_worker():
     stream_worker_cls = storage_write.BigQueryStorageWriteSink.worker_cls_factory(
         Process,

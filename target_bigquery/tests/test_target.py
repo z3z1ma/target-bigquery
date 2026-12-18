@@ -19,6 +19,7 @@ from target_bigquery.gcs_stage import (
     BigQueryGcsStagingSink,
 )
 from target_bigquery.storage_write import (
+    MAX_THREAD_WORKERS,
     BigQueryStorageWriteDenormalizedSink,
     BigQueryStorageWriteSink,
 )
@@ -233,6 +234,45 @@ def test_add_worker_predicate_requires_capacity_room_and_cooldown():
     target._last_worker_creation = 0.0
     target._jobs_enqueued = 1
     assert target.add_worker_predicate is False
+
+
+@pytest.mark.parametrize("options", [{}, {"max_workers": 26}, {"max_workers": 100}])
+def test_storage_write_thread_pool_stops_at_max_thread_workers(monkeypatch, options):
+    # The sink's own default on a 64-CPU host.
+    monkeypatch.setattr(BigQueryStorageWriteSink, "MAX_WORKERS", 128)
+    target = make_target({"method": "storage_write_api", "options": options})
+    target._jobs_enqueued = 10_000
+
+    assert target.worker_limit == MAX_THREAD_WORKERS
+    target.workers = [object()] * (MAX_THREAD_WORKERS - 1)
+    assert target.add_worker_predicate is True
+    target.workers.append(object())
+    assert target.add_worker_predicate is False
+
+
+def test_worker_limit_keeps_limits_that_need_no_cap():
+    lower = make_target({"method": "storage_write_api", "options": {"max_workers": 2}})
+    processes = make_target({"method": "storage_write_api", "options": {"max_workers": 26}})
+    processes.par_typ = ParType.PROCESS
+    other_method = make_target({"method": "batch_job", "options": {"max_workers": 26}})
+
+    assert lower.worker_limit == 2
+    assert processes.worker_limit == 26
+    assert other_method.worker_limit == 26
+
+
+def test_capped_max_workers_override_is_logged(caplog):
+    caplog.set_level(logging.WARNING, logger=TargetBigQuery.name)
+    capped = make_target({"method": "storage_write_api", "options": {"max_workers": 26}})
+    kept = make_target({"method": "storage_write_api", "options": {"max_workers": 2}})
+
+    kept._warn_if_max_workers_is_capped()
+    assert caplog.messages == []
+    capped._warn_if_max_workers_is_capped()
+    assert caplog.messages == [
+        f"options.max_workers=26 is more than the {MAX_THREAD_WORKERS} Storage Write thread"
+        f" workers that fit on one connection. The pool will hold at most {MAX_THREAD_WORKERS}."
+    ]
 
 
 def test_resize_worker_pool_culls_dead_workers_and_starts_at_least_one_worker(caplog):
