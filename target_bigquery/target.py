@@ -52,6 +52,7 @@ from target_bigquery.gcs_stage import (
 from target_bigquery.process_errors import ErrorReceiver
 from target_bigquery.process_queue import ProcessJobQueue
 from target_bigquery.storage_write import (
+    MAX_THREAD_WORKERS,
     BigQueryStorageWriteDenormalizedSink,
     BigQueryStorageWriteSink,
 )
@@ -326,6 +327,8 @@ class TargetBigQuery(Target):
                     description=(
                         "By default, each sink type has a preconfigured max worker pool limit."
                         " This sets an override for maximum number of workers in the pool."
+                        f" With storage_write_api, a thread pool holds at most {MAX_THREAD_WORKERS}"
+                        " workers, because they share one connection."
                     ),
                 ),
             ),
@@ -446,6 +449,7 @@ class TargetBigQuery(Target):
         ) = self.get_parallelization_components()
         sink_class = self.get_sink_class()
         self._storage_queue_bounded = issubclass(sink_class, BigQueryStorageWriteSink)
+        self._warn_if_max_workers_is_capped()
         self.queue = (
             self.queue_cls(maxsize=cast(type[BigQueryStorageWriteSink], sink_class).MAX_JOBS_QUEUED)
             if self._storage_queue_bounded
@@ -552,17 +556,40 @@ class TargetBigQuery(Target):
     # once per batch.
 
     @property
+    def worker_limit(self) -> int:
+        """The most workers the pool may hold.
+
+        ``options.max_workers`` overrides the sink's default. Storage Write thread workers
+        share one connection, so their pool stops at ``MAX_THREAD_WORKERS`` either way.
+        """
+        sink_class = self.get_sink_class()
+        limit = self.config.get("options", {}).get(
+            "max_workers", getattr(sink_class, "MAX_WORKERS", MAX_WORKERS)
+        )
+        if self.par_typ is ParType.THREAD and issubclass(sink_class, BigQueryStorageWriteSink):
+            return min(limit, MAX_THREAD_WORKERS)
+        return limit
+
+    def _warn_if_max_workers_is_capped(self) -> None:
+        """Log when the pool will hold fewer workers than ``options.max_workers`` asks for."""
+        configured = self.config.get("options", {}).get("max_workers")
+        if configured is not None and configured > self.worker_limit:
+            self.logger.warning(
+                "options.max_workers=%d is more than the %d Storage Write thread workers that"
+                " fit on one connection. The pool will hold at most %d.",
+                configured,
+                self.worker_limit,
+                self.worker_limit,
+            )
+
+    @property
     def add_worker_predicate(self) -> bool:
         """Predicate determining when it is valid to add a worker to the pool."""
         return (
             self._jobs_enqueued
             > getattr(self.get_sink_class(), "WORKER_CAPACITY_FACTOR", WORKER_CAPACITY_FACTOR)
             * (len(self.workers) + 1)
-            and len(self.workers)
-            < self.config.get("options", {}).get(
-                "max_workers",
-                getattr(self.get_sink_class(), "MAX_WORKERS", MAX_WORKERS),
-            )
+            and len(self.workers) < self.worker_limit
             and time.time() - self._last_worker_creation
             > getattr(
                 self.get_sink_class(),

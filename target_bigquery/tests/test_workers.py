@@ -510,6 +510,134 @@ def test_get_stream_components_for_job_refreshes_missing_or_closed_streams():
     assert worker.cache["parent"] == replacement
 
 
+def test_get_stream_components_for_job_closes_streams_at_the_open_stream_limit():
+    worker = object.__new__(storage_write.StorageWriteBatchWorker)
+    worker.cache = {}
+    worker.offsets = {}
+    events: list[str] = []
+    worker.wait = lambda drain=False: events.append(f"wait drain={drain}")
+    worker.close_cached_streams = lambda: events.append(f"close {sorted(worker.cache)}")
+    worker.get_stream_components = lambda client, job: (
+        f"stream-{job.parent}",
+        SimpleNamespace(_closed=False),
+        lambda request: request,
+    )
+    limit = storage_write.MAX_OPEN_STREAMS_PER_WORKER
+    parents = [f"t{i}" for i in range(limit)]
+
+    for parent in parents:
+        worker._get_stream_components_for_job(object(), SimpleNamespace(parent=parent))
+    # A job for a table that already has an open stream reuses it.
+    worker._get_stream_components_for_job(object(), SimpleNamespace(parent=parents[0]))
+    assert events == []
+    assert len(worker.cache) == limit
+
+    worker._get_stream_components_for_job(object(), SimpleNamespace(parent="new"))
+
+    assert events == ["wait drain=True", f"close {sorted(parents)}"]
+    assert list(worker.cache) == ["new"]
+    assert worker.offsets["new"] == 0
+
+
+def test_stream_eviction_settles_and_reports_appends_before_opening_a_replacement():
+    events: list[str] = []
+
+    class Notifier(FakeNotifier):
+        def __init__(self, name: str) -> None:
+            super().__init__()
+            self.name = name
+
+        def send(self, message: tuple[Exception, str] | bool | str) -> None:
+            super().send(message)
+            events.append(self.name)
+
+    class Future(FakeFuture):
+        def result(self, *, timeout) -> types.AppendRowsResponse | None:
+            events.append("result")
+            return super().result(timeout=timeout)
+
+    class Stream(FakeStream):
+        def close(self) -> None:
+            events.append("close")
+            super().close()
+
+    def open_replacement(client, job):
+        events.append("open")
+        return "stream-new", Stream(), lambda request: request
+
+    limit = storage_write.MAX_OPEN_STREAMS_PER_WORKER
+    worker = object.__new__(storage_write.StorageWriteBatchWorker)
+    worker.ext_id = "worker-a"
+    worker.error_notifier = Notifier("error")
+    worker.job_notifier = Notifier("job done")
+    worker.get_stream_components = open_replacement
+    worker.cache = {
+        f"t{i}": (f"stream-{i}", Stream(), lambda request: request) for i in range(limit)
+    }
+    worker.offsets = {f"t{i}": 0 for i in range(limit)}
+    failure = RuntimeError("append failed")
+    worker.awaiting = [
+        storage_write.PendingAppend(Future(), "stream-0", 7, None, 3),
+        storage_write.PendingAppend(Future(failure), "stream-1", 7, None, 5),
+    ]
+
+    worker._get_stream_components_for_job(object(), SimpleNamespace(parent="new"))
+
+    # Both appends settle and the failure is reported before any stream closes or opens.
+    assert events == [
+        "result",
+        "job done",
+        "result",
+        "error",
+        "job done",
+        *["close"] * limit,
+        "open",
+    ]
+    assert worker.awaiting == []
+    error, message = first_error_message(worker.error_notifier)
+    assert error is failure
+    assert "stream=stream-1, offset=None, row_count=5" in message
+    assert list(worker.cache) == ["new"]
+
+
+@pytest.mark.parametrize("max_workers", [26, 100])
+def test_storage_write_thread_pool_keeps_its_streams_under_the_connection_limit(max_workers):
+    target = object.__new__(TargetBigQuery)
+    target._config = {"method": "storage_write_api", "options": {"max_workers": max_workers}}
+    target.par_typ = ParType.THREAD
+    open_streams: set[str] = set()
+    peak = 0
+    workers = []
+    for index in range(target.worker_limit):
+        worker = object.__new__(storage_write.StorageWriteBatchWorker)
+        worker.cache, worker.offsets = {}, {}
+        worker.wait = lambda drain=False: None
+
+        def close(worker=worker) -> None:
+            open_streams.difference_update(name for name, _, _ in worker.cache.values())
+
+        def open_stream(client, job, index=index):
+            name = f"worker-{index}-{job.parent}"
+            open_streams.add(name)
+            return name, SimpleNamespace(_closed=False), lambda request: request
+
+        worker.close_cached_streams = close
+        worker.get_stream_components = open_stream
+        workers.append(worker)
+
+    # Every worker writes to every table, the worst case for the per-worker caches.
+    for table in range(50):
+        for worker in workers:
+            worker._get_stream_components_for_job(object(), SimpleNamespace(parent=f"t{table}"))
+            peak = max(peak, len(open_streams))
+
+    per_worker = storage_write.MAX_OPEN_STREAMS_PER_WORKER
+    assert peak == storage_write.MAX_THREAD_WORKERS * per_worker
+    # Each worker can also have one unary call in flight, and the main thread commits.
+    worst_case = storage_write.MAX_THREAD_WORKERS * (per_worker + 1) + 1
+    assert worst_case < storage_write.MAX_CONCURRENT_STREAMS
+
+
 def test_storage_write_worker_factory_selects_stream_or_batch_worker():
     stream_worker_cls = storage_write.BigQueryStorageWriteSink.worker_cls_factory(
         Process,
