@@ -19,7 +19,8 @@ import os
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from importlib import metadata
 from queue import Full
 from types import FrameType
@@ -60,6 +61,12 @@ from target_bigquery.streaming_insert import (
     BigQueryStreamingInsertDenormalizedSink,
     BigQueryStreamingInsertSink,
 )
+from target_bigquery.watchdog import (
+    DEFAULT_STALL_WARNING_SECONDS,
+    StallWatchdog,
+    WorkSnapshot,
+    stall_warning_seconds,
+)
 
 # Defaults for target worker pool parameters
 MAX_WORKERS = 15
@@ -76,6 +83,16 @@ class TargetBigQuery(Target):
     """Target for BigQuery."""
 
     _MAX_RECORD_AGE_IN_MINUTES = 5.0
+    # Progress the main thread publishes for the stall watchdog, which only reads it.
+    _jobs_acknowledged = 0
+    """Job acknowledgements the main thread has read so far."""
+    _hooks_finished = 0
+    """Pre-state and clean-up sink hooks finished so far."""
+    _waits_started = 0
+    """Waits the main thread has started so far, which numbers each wait."""
+    _wait: tuple[int, str] | None = None
+    """The wait the main thread is in, as its number and what it waits for, if any."""
+    _watchdog: StallWatchdog | None = None
 
     name = "target-bigquery"
     package_name = "z3-target-bigquery"
@@ -429,6 +446,27 @@ class TargetBigQuery(Target):
             ),
         ),
         th.Property(
+            "stall_warning_seconds",
+            th.IntegerType,
+            default=DEFAULT_STALL_WARNING_SECONDS,
+            description=(
+                "Log a warning when the target has waited this many seconds for workers, queue"
+                " space or sink hooks and no job acknowledgement or hook has finished in that"
+                " time, and again every this many seconds while that lasts. Nothing is logged"
+                " while the target reads input, and there is no warning when process workers"
+                " start with fork. 0 turns the warning off; negative values are rejected."
+            ),
+        ),
+        th.Property(
+            "stall_warning_stacks",
+            th.BooleanType,
+            default=False,
+            description=(
+                "Also log every thread's stack with each stall warning: file, line, function and"
+                " source line of each frame, without local variables."
+            ),
+        ),
+        th.Property(
             "schema_resolver_version",
             th.IntegerType,
             default=1,
@@ -501,6 +539,7 @@ class TargetBigQuery(Target):
         self.worker_pings: dict[str, float] = {}
         self._jobs_enqueued = 0
         self._last_worker_creation = 0.0
+        stall_warning_seconds(self.config)  # Reject a bad value before reading any input.
 
     @classproperty
     def _env_var_config(cls) -> dict[str, Any]:  # noqa: N805
@@ -527,6 +566,79 @@ class TargetBigQuery(Target):
     def increment_jobs_enqueued(self) -> None:
         """Increment the number of jobs enqueued."""
         self._jobs_enqueued += 1
+
+    def _start_watchdog(self) -> None:
+        """Start the stall watchdog once, unless ``stall_warning_seconds`` is 0 or process
+        workers start with fork."""
+        warn_after = stall_warning_seconds(self.config)
+        if self._watchdog is not None or not warn_after:
+            return
+        if self._workers_fork():
+            # Its thread would be running when workers fork, and a forked child inherits the
+            # parent's library state as it is at that moment.
+            self.logger.info("Stall warnings are off because process workers start with fork.")
+            return
+        self._watchdog = StallWatchdog(
+            self._work_snapshot,
+            warn_after=warn_after,
+            log_stacks=bool(self.config.get("stall_warning_stacks", False)),
+            logger=self.logger,
+        )
+        self._watchdog.start()
+
+    def _workers_fork(self) -> bool:
+        """Whether workers are processes started with fork. Changes no start method."""
+        if self.par_typ is not ParType.PROCESS:
+            return False
+        # The first start method listed is the default, used when none has been set.
+        method = mp.get_start_method(allow_none=True) or mp.get_all_start_methods()[0]
+        return method == "fork"
+
+    def _stop_watchdog(self) -> None:
+        # stop() is bounded. A watchdog stuck in the logger stays behind as a daemon thread;
+        # nothing is logged about it, since the logger may be what is stuck.
+        if self._watchdog is not None:
+            self._watchdog.stop()
+
+    def _work_snapshot(self) -> WorkSnapshot:
+        """Read what the main thread has published. The stall watchdog calls this from its
+        thread; it reads attributes and the queue size, and changes nothing."""
+        try:
+            queued: int | None = self.queue.qsize()
+        except NotImplementedError:  # multiprocessing queues on macOS
+            queued = None
+        return WorkSnapshot(
+            queued=queued,
+            unacknowledged=self._jobs_enqueued,
+            jobs_acknowledged=self._jobs_acknowledged,
+            hooks_finished=self._hooks_finished,
+            wait=self._wait,
+        )
+
+    @contextmanager
+    def _waiting(self, what: str) -> Iterator[None]:
+        """Publish a new wait and what it waits for, so the stall watchdog can report it.
+
+        Each wait gets its own number, so the watchdog can tell a new wait from the last one,
+        even with the same label. The number and the label are published as one tuple.
+        """
+        previous = self._wait
+        self._waits_started += 1
+        self._wait = (self._waits_started, what)
+        try:
+            yield
+        finally:
+            self._wait = previous
+
+    def _process_schema_message(self, message_dict: dict) -> None:
+        self._start_watchdog()
+        super()._process_schema_message(message_dict)
+
+    def process_endofpipe(self) -> None:
+        try:
+            super().process_endofpipe()
+        finally:
+            self._stop_watchdog()
 
     # We can expand this to support other parallelization methods in the future.
     # We woulod approach this by adding a new ParType enum and interpreting the
@@ -723,6 +835,7 @@ class TargetBigQuery(Target):
             ext_id = self.job_notification.recv()
             self.worker_pings[ext_id] = time.time()
             self._jobs_enqueued -= 1
+            self._jobs_acknowledged += 1
 
     def _check_process_job_completion(self) -> None:
         if self.par_typ is not ParType.PROCESS:
@@ -802,7 +915,8 @@ class TargetBigQuery(Target):
 
     def enqueue_storage_job(self, job: Any) -> None:
         """Admit a Storage Write job while servicing worker progress."""
-        self._put_storage_queue(job)
+        with self._waiting("the job queue"):
+            self._put_storage_queue(job)
         self.increment_jobs_enqueued()
 
     def _put_storage_queue(self, job: Any, *, shutdown: bool = False) -> bool:
@@ -825,28 +939,30 @@ class TargetBigQuery(Target):
 
     def _shutdown_workers(self) -> None:
         """Send poison pills to live workers, then join and clear the pool."""
-        for worker in self.workers:
-            if cast(Any, worker).is_alive():
-                if getattr(self, "_storage_queue_bounded", False):
-                    if not self._put_storage_queue(None, shutdown=True):
-                        break
-                else:
-                    self.queue.put(None)
-        stopped = []
-        while self.workers:
-            worker = self.workers.pop()
-            self._join_worker(worker)
-            stopped.append(worker)
-        for worker in stopped:
-            self._check_worker_exit(worker, shutdown_workers=False)
+        with self._waiting("workers to finish"):
+            for worker in self.workers:
+                if cast(Any, worker).is_alive():
+                    if getattr(self, "_storage_queue_bounded", False):
+                        if not self._put_storage_queue(None, shutdown=True):
+                            break
+                    else:
+                        self.queue.put(None)
+            stopped = []
+            while self.workers:
+                worker = self.workers.pop()
+                self._join_worker(worker)
+                stopped.append(worker)
+            for worker in stopped:
+                self._check_worker_exit(worker, shutdown_workers=False)
 
     def _join_workers(self) -> None:
         """Join workers without clearing the pool."""
-        for worker in self.workers:
-            self._join_worker(worker)
+        with self._waiting("workers to finish"):
+            for worker in self.workers:
+                self._join_worker(worker)
 
-        for worker in self.workers:
-            self._check_worker_exit(worker, shutdown_workers=False)
+            for worker in self.workers:
+                self._check_worker_exit(worker, shutdown_workers=False)
 
     def _join_worker(self, worker: Any) -> None:
         if self.par_typ is ParType.PROCESS:
@@ -887,8 +1003,10 @@ class TargetBigQuery(Target):
             len(sinks),
             sum(1 for sink in sinks if sink.has_rows_to_merge),
         )
-        for sink in sinks:
-            sink.clean_up()
+        with self._waiting("clean-up hooks"):
+            for sink in sinks:
+                sink.clean_up()
+                self._hooks_finished += 1
         self.logger.info("Sink clean-up finished in %.0f s.", time.monotonic() - started)
 
     def _run_pre_state_hooks(self) -> None:
@@ -901,8 +1019,10 @@ class TargetBigQuery(Target):
             len(sinks),
             sum(1 for sink in sinks if sink.has_rows_to_merge),
         )
-        for sink in sinks:
-            sink.pre_state_hook()
+        with self._waiting("pre-state hooks"):
+            for sink in sinks:
+                sink.pre_state_hook()
+                self._hooks_finished += 1
         self.logger.info("Pre-state hooks finished in %.0f s.", time.monotonic() - started)
 
     def _validate_config(self, *, raise_errors: bool = True) -> list[str]:
