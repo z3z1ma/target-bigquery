@@ -24,7 +24,7 @@ class Metadata:
     def get_dataset(self, ref):
         return bigquery.Dataset(ref)
 
-    def get_table(self, ref):
+    def get_table(self, ref, retry=None, timeout=None):
         return bigquery.Table(ref, schema=DEFAULT_SCHEMA)
 
 

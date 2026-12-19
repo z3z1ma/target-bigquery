@@ -60,7 +60,9 @@ class FakeBigQueryClient:
         self.jobs: list[FakeBigQueryJob] = []
         self.updated: list[tuple[bigquery.Table, list[str]]] = []
 
-    def get_table(self, table_ref: bigquery.TableReference) -> bigquery.Table:
+    def get_table(
+        self, table_ref: bigquery.TableReference, retry: Any = None, timeout: Any = None
+    ) -> bigquery.Table:
         assert table_ref == self.table.reference
         return self.table
 
@@ -1106,6 +1108,10 @@ def test_default_staging_rotations_generate_new_full_uuid_names(monkeypatch, met
     monkeypatch.setattr(core_uuid, "uuid4", lambda: SimpleNamespace(hex=next(generated)))
     monkeypatch.setattr(core_time, "strftime", lambda _: "20261117000000")
     monkeypatch.setattr(core_time, "sleep", lambda _: None)
+    # The stub client is None: report the new table as visible instead of polling it.
+    monkeypatch.setattr(
+        "target_bigquery.core.wait_until_table_is_visible", lambda *args, **kwargs: True
+    )
     created = []
     monkeypatch.setattr(
         BigQueryTable, "create_table", lambda instance, *args, **kwargs: created.append(instance.name)
@@ -1164,3 +1170,170 @@ def test_merge_table_dedupes_staged_rows_without_metadata_columns():
     )
 
     assert "QUALIFY ROW_NUMBER() OVER (PARTITION BY `id`) = 1)" in sql
+
+
+def test_wait_until_table_is_visible_polls_until_the_table_appears(monkeypatch):
+    from google.api_core.exceptions import NotFound
+
+    from target_bigquery.core import wait_until_table_is_visible
+
+    lookups = []
+
+    def get_table(table_ref, *, retry, timeout):
+        lookups.append((table_ref, retry))
+        if len(lookups) < 3:
+            raise NotFound("not visible yet")
+
+    pauses = []
+    monkeypatch.setattr(core_time, "sleep", pauses.append)
+    client = SimpleNamespace(get_table=get_table)
+    assert wait_until_table_is_visible(client, "p.d.t", timeout=5.0, interval=0.2)
+    assert lookups == [("p.d.t", None)] * 3
+    assert pauses == [0.2, 0.2]
+
+
+def test_wait_until_table_is_visible_gives_up_after_the_timeout(monkeypatch):
+    from google.api_core.exceptions import NotFound
+
+    from target_bigquery.core import wait_until_table_is_visible
+
+    def get_table(table_ref, **kwargs):
+        raise NotFound("never visible")
+
+    monkeypatch.setattr(core_time, "sleep", lambda _: pytest.fail("slept past the deadline"))
+    assert not wait_until_table_is_visible(SimpleNamespace(get_table=get_table), "p.d.t", timeout=0)
+
+
+class FakeClock:
+    """``time.monotonic`` and ``time.sleep`` for ``target_bigquery.core``, on a clock the test moves."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.pauses = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr("target_bigquery.core.time", clock)
+    return clock
+
+
+def test_wait_until_table_is_visible_gives_each_lookup_only_the_time_left(fake_clock):
+    import requests
+    from google.api_core.exceptions import NotFound
+
+    from target_bigquery.core import wait_until_table_is_visible
+
+    budgets = []
+
+    def get_table(table_ref, *, retry, timeout):
+        assert retry is None
+        budgets.append(timeout)
+        if len(budgets) == 1:
+            fake_clock.now += 3.0  # a slow lookup that still answers in time
+            raise NotFound("not visible yet")
+        fake_clock.now += timeout  # the next lookup runs until its request timeout
+        raise requests.exceptions.ReadTimeout("read timed out")
+
+    client = SimpleNamespace(get_table=get_table)
+    assert not wait_until_table_is_visible(client, "p.d.t", timeout=5.0, interval=0.2)
+    assert budgets == pytest.approx([5.0, 1.8])
+    assert fake_clock.now == pytest.approx(5.0)
+
+
+def test_wait_until_table_is_visible_gives_a_late_retry_only_the_time_left(fake_clock):
+    """A transient error near the deadline leaves the retry only what is left of the 5 s."""
+    import requests
+    from google.api_core.exceptions import ServiceUnavailable
+
+    from target_bigquery.core import wait_until_table_is_visible
+
+    budgets = []
+
+    def get_table(table_ref, *, retry, timeout):
+        assert retry is None
+        budgets.append(timeout)
+        if len(budgets) == 1:
+            fake_clock.now += 4.6
+            raise ServiceUnavailable("backend busy")
+        # The retry would succeed after 0.35 s, which is more than it was given.
+        if timeout < 0.35:
+            fake_clock.now += timeout
+            raise requests.exceptions.ReadTimeout("read timed out")
+        fake_clock.now += 0.35
+
+    client = SimpleNamespace(get_table=get_table)
+    assert not wait_until_table_is_visible(client, "p.d.t", timeout=5.0, interval=0.2)
+    assert budgets == pytest.approx([5.0, 0.2])
+    assert fake_clock.now == pytest.approx(5.0)
+
+
+def _transient_errors():
+    import requests
+    from google.api_core.exceptions import BadGateway, Forbidden, ServiceUnavailable
+
+    return [
+        ServiceUnavailable("backend busy"),
+        BadGateway("bad gateway"),
+        Forbidden("quota", errors=[{"reason": "rateLimitExceeded"}]),
+        requests.exceptions.ConnectionError("connection reset"),
+    ]
+
+
+@pytest.mark.parametrize("error", _transient_errors(), ids=lambda e: type(e).__name__)
+def test_wait_until_table_is_visible_retries_transient_errors_itself(fake_clock, error):
+    from target_bigquery.core import wait_until_table_is_visible
+
+    calls = []
+
+    def get_table(table_ref, *, retry, timeout):
+        calls.append(retry)
+        if len(calls) < 3:
+            raise error
+
+    client = SimpleNamespace(get_table=get_table)
+    assert wait_until_table_is_visible(client, "p.d.t", timeout=5.0, interval=0.2)
+    assert calls == [None, None, None]
+    assert fake_clock.pauses == [0.2, 0.2]
+
+
+def test_wait_until_table_is_visible_stops_retrying_transient_errors_at_the_deadline(fake_clock):
+    from google.api_core.exceptions import ServiceUnavailable
+
+    from target_bigquery.core import wait_until_table_is_visible
+
+    budgets = []
+
+    def get_table(table_ref, *, retry, timeout):
+        budgets.append(timeout)
+        fake_clock.now += 0.3
+        raise ServiceUnavailable("backend busy")
+
+    client = SimpleNamespace(get_table=get_table)
+    assert not wait_until_table_is_visible(client, "p.d.t", timeout=5.0, interval=0.2)
+    assert budgets == pytest.approx([5.0 - 0.5 * i for i in range(10)])
+    assert fake_clock.now == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize(
+    "errors", [(), [{"reason": "accessDenied"}]], ids=["no-reason", "accessDenied"]
+)
+def test_wait_until_table_is_visible_propagates_permission_errors(fake_clock, errors):
+    from google.api_core.exceptions import Forbidden
+
+    from target_bigquery.core import wait_until_table_is_visible
+
+    def get_table(table_ref, *, retry, timeout):
+        raise Forbidden("missing bigquery.tables.get", errors=errors)
+
+    with pytest.raises(Forbidden):
+        wait_until_table_is_visible(SimpleNamespace(get_table=get_table), "p.d.t", timeout=5.0)
+    assert fake_clock.pauses == []

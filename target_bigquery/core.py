@@ -11,6 +11,7 @@
 import datetime
 import gzip
 import json
+import logging
 import mmap
 import re
 import shutil
@@ -47,7 +48,9 @@ from typing import (
 )
 
 import google.cloud.storage as storage
-from google.api_core.exceptions import NotFound
+import requests
+from google.api_core import retry as api_retry
+from google.api_core.exceptions import BadGateway, NotFound
 from google.cloud import bigquery, bigquery_storage_v1
 from google.cloud.bigquery import SchemaField
 from google.cloud.bigquery.table import TimePartitioning, TimePartitioningType
@@ -59,6 +62,70 @@ from target_bigquery.constants import DEFAULT_SCHEMA, SDC_FIELDS
 
 MERGE_ORDERING_COLUMNS = ("_sdc_extracted_at", "_sdc_received_at")
 """Columns that pick the latest of several staged rows with one key, most significant first."""
+
+logger = logging.getLogger(__name__)
+
+
+_RETRYABLE_LOOKUP_REASONS = frozenset(
+    {"rateLimitExceeded", "backendError", "internalError", "badGateway"}
+)
+"""Error reasons that make a failed ``get_table`` worth another try."""
+
+
+def _is_retryable_lookup_error(exc: Exception) -> bool:
+    """Whether a failed ``get_table`` is worth another try before the deadline.
+
+    Mirrors what ``bigquery.DEFAULT_RETRY`` retries: an error that carries a reason is retried
+    when the reason is transient, and one without a reason when its type is. ``NotFound`` is
+    handled by the caller.
+    """
+    errors = getattr(exc, "errors", None)
+    reason = errors[0].get("reason") if errors and isinstance(errors[0], dict) else None
+    if reason is not None:
+        return reason in _RETRYABLE_LOOKUP_REASONS
+    return api_retry.if_transient_error(exc) or isinstance(
+        exc, (ConnectionError, BadGateway, requests.exceptions.Timeout)
+    )
+
+
+def wait_until_table_is_visible(
+    client: bigquery.Client,
+    table_ref: bigquery.TableReference | str,
+    *,
+    timeout: float = 5.0,
+    interval: float = 0.2,
+) -> bool:
+    """Poll until BigQuery can read a table it just created, for up to ``timeout`` seconds.
+
+    Returns ``True`` as soon as ``get_table`` finds the table, or ``False`` once ``timeout``
+    seconds have passed, so the caller can log a warning and go on. Each lookup runs without the
+    client's retry and gets the time left as its request timeout, and this loop retries
+    ``NotFound`` and transient errors itself. Errors that are not transient, such as a permission
+    error, propagate.
+
+    ``timeout`` is a budget for the requests this function starts, not a bound on HTTP wall
+    time: the transport applies a request timeout to connecting and to each read, so a response
+    that keeps arriving can run past it.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            client.get_table(
+                table_ref,
+                retry=None,  # type: ignore[arg-type]  # Supported by SDK runtime.
+                timeout=remaining,
+            )
+            return True
+        except NotFound:
+            pass
+        except Exception as exc:
+            if not _is_retryable_lookup_error(exc):
+                raise
+            logger.debug("Looking up %s failed, will retry: %r", table_ref, exc)
+        time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
 
 
 class IngestionStrategy(Enum):
@@ -331,8 +398,12 @@ class BigQueryTable:
                         **kwargs["table"],
                     )
                 )
-                # Wait for eventual consistency (for the sake of GRPC's default stream)
-                time.sleep(5)
+                # Wait for eventual consistency (for the sake of GRPC's default stream).
+                if not wait_until_table_is_visible(client, self.as_ref(), timeout=5.0):
+                    logger.warning(
+                        "Table %s was created but is not visible after 5 s; continuing anyway.",
+                        self.as_ref(),
+                    )
 
                 # the table was created
                 return True
@@ -602,7 +673,16 @@ class BaseBigQuerySink(BatchSink):
                 },
             },
         )
-        time.sleep(2.5)  # Wait for eventual consistency
+        # Wait for eventual consistency of the temporary table.
+        if not wait_until_table_is_visible(
+            self._get_bigquery_client(),
+            self.table.as_ref(),
+            timeout=2.5,
+        ):
+            logger.warning(
+                "Temporary table %s is not visible after 2.5 s; continuing anyway.",
+                self.table.as_ref(),
+            )
 
     def resolved_layout(self, key_properties: Sequence[str] | None = None) -> TableLayout:
         """Resolve partitioning, expiration, and clustering for this stream.
