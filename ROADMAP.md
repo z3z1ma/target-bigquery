@@ -1,8 +1,9 @@
 # Maintained roadmap
 
-Updated: 2026-11-24. Owner: repository maintainer (execution delegated to Codex).
-Baseline: `c0acf83` on main. This replaces the July zero-open snapshot as the
-current work queue; the historical `.10x` records remain evidence for that date.
+Updated: 2026-12-27. Owner: repository maintainer (execution delegated to Codex).
+Current main: `4de7bba8fe20b2a3e1cd39bfa93607de06a3e36a` (2026-12-27 review).
+The November baseline `c0acf83` and historical `.10x` records remain evidence.
+**Current inventory: one open issue (#150), zero open PRs.**
 
 ## Operating rules
 
@@ -34,7 +35,7 @@ Issues, comments, PR diffs, source and tests were inspected; the table records a
 | [#148](https://github.com/z3z1ma/target-bigquery/issues/148) cleanup hang | Confirmed unbounded client waits in `core.py:merge_table/clean_up`; upstream reproduction supports the report. The report uses 0.7.2 but the unbounded calls remain on main. | Done: #157 merged (`9864f87`), including failure tests and diagnostics. |
 | [#141](https://github.com/z3z1ma/target-bigquery/issues/141) JSON | Confirmed compatibility bug, not a configuration misunderstanding. Resolver v2 emits JSON; protobuf expects string; denormalized `process_record` passes dicts to `ParseDict`. | Done: #160 merged (`a12cf40`), retaining #140 contribution and expanded coverage. |
 | [#134](https://github.com/z3z1ma/target-bigquery/issues/134) overwrite layout | Confirmed regression: initial table creation uses partitioning, replacement CTAS omits it. Separately, deliberately changing a pre-existing physical layout requires migration. | Done: #152 merged as e9709ec after live gate and exact-head CI passed. |
-| [#150](https://github.com/z3z1ma/target-bigquery/issues/150) release | Valid maintenance request, not a runtime defect. Package version remains 0.7.2 although main includes later correctness changes. | 0.8.0 prepared in #166; publication authorized after validation. PyPI authentication remains unresolved; keep open until published. |
+| [#150](https://github.com/z3z1ma/target-bigquery/issues/150) release | Valid maintenance request, not a runtime defect. PyPI remains 0.7.2; GitHub tag 0.8.0 is published, but current main is 106 commits ahead and still declares 0.8.0. | Publish only the original tested 0.8.0 release assets when authorized credentials or a configured trusted publisher are available. A later version is a separate release. Keep #150 open until PyPI publication verified. |
 | [#149](https://github.com/z3z1ma/target-bigquery/pull/149) `ee32bff2` | Correct direction: submission/result timeout for MERGE/overwrite. Missing timeout-failure/state tests, job-ID diagnostics and config/docs scope. Generated-view query still unbounded. CI run 39289842637 is `action_required`. | Incorporated with original authorship into merged #157; closed. |
 | [#140](https://github.com/z3z1ma/target-bigquery/pull/140) `1841adf9` | Schema-guided recursive serialization appears sound. Existing tests cover objects, repeated JSON, nested JSON and protobuf parsing. Helper mutates its input. CI run 31814907445 failed. | Incorporated with original authorship into merged #160; closed. Separate nested-name/collision work is #159. |
 | [#139](https://github.com/z3z1ma/target-bigquery/pull/139) `b4a5c595` | Valid layout implementation. Validation runs after `create_target` and schema mutation; range partitioning can be mistaken for unpartitioned. Original repeated mock assertion does not execute two cleanup cycles. | Closed as incorporated through merged #152; contributor commits retained. |
@@ -349,10 +350,12 @@ Sources reviewed 2026-11-16; conclusions are specific to documented behavior.
 1. Complete PyPI publication of the already validated0.8.0 artifacts once an
    authorized upload credential or trusted publisher is available; verify hashes
    and installation from PyPI, then close#150. Do not rebuild from later main.
-2. Completed in [#167](https://github.com/z3z1ma/target-bigquery/pull/167):
+2. Prepare a separate later release from main, with its own version, lock entry, changelog, upgrade notes, exact-head CI and artifact hashes. No later release is tagged or published. See the December 27 entry below.
+3. Existing-table case-only name reconciliation remains a distinct offline-review candidate; do not infer support from #218.
+4. Completed in [#167](https://github.com/z3z1ma/target-bigquery/pull/167):
    deterministic failure/restart harness, known query IDs across submission errors,
    and explicit reconciliation guidance. See the delivery entry below.
-3. Offline compatibility spike completed in #168. Adoption of a destination-query
+5. Offline compatibility spike completed in #168. Adoption of a destination-query
    publisher requires the documented server-acceptance matrix; experiments beyond
    the completed overwrite gate remain separately scoped.
 
@@ -1167,7 +1170,7 @@ passed the Python 3.10–3.12 full offline matrix. The December 5 audit found ze
 open PRs and only blocked release issue #150.
 
 
-### Local correction pending integration — physical column case collisions
+### Completed — physical column case collision containment (#218)
 
 The December 5 offline Singer CLI audit confirms that declared `Foo` and `foo`
 reach an invalid table-create request with empty/quote-only transforms, at the
@@ -1179,4 +1182,41 @@ Evidence: `.10x/evidence/2026-12-05-physical-column-case.md`. Existing destinati
 `Foo` versus incoming `foo` is a separate unresolved reconciliation gate: the
 audit reproduced an additive duplicate request, but cross-method compatible
 handling has not been proven. No casing migration or renaming is included.
-Exact-head CI, independent review and ordinary integration remain required.
+Merged in [#218](https://github.com/z3z1ma/target-bigquery/pull/218)
+as `daec44975c5badc88534efd4d6334f8e7664f3c6`; current-main Tests and canary
+passed. Existing destination case reconciliation is separate from this fix.
+
+### Delivered — December 16–20 maintenance
+
+| Change | Merge receipt | Scope |
+| --- | --- | --- |
+| [#220](https://github.com/z3z1ma/target-bigquery/pull/220) | `dc81b8d` | Separate weekly/manual fresh-dependency Python 3.14 canary; frozen matrix unchanged. |
+| [#224](https://github.com/z3z1ma/target-bigquery/pull/224) | `3a40daa` | Four cached AppendRows streams per worker and Storage Write thread-worker cap; process pools have separate bounds. |
+| [#225](https://github.com/z3z1ma/target-bigquery/pull/225) | `ce91e44` | Skip empty MERGE; preserve pending staging rotation on retry. |
+| [#228](https://github.com/z3z1ma/target-bigquery/pull/228) | `64d99db` | Inline source dedupe remains opt-in; no universal winner or cost claim. |
+| [#226](https://github.com/z3z1ma/target-bigquery/pull/226) | `15e6db9` | Bound visibility polling and retain timeout diagnostics/permanent-error handling. |
+| [#230](https://github.com/z3z1ma/target-bigquery/pull/230) | `4de7bba` | Rate-limited active-wait stall warnings; stacks opt-in; watchdog disabled for fork-based process mode. |
+
+[#227](https://github.com/z3z1ma/target-bigquery/issues/227) closed not planned on
+December 25. Keep per-stream opt-in, not automatic discard of conflicting keys.
+A source-provided stable ordering contract, explicit ties/missing/delete/replay
+semantics and equivalent-output BigQuery cost measurements are prerequisites to
+revisit; no new cloud experiments authorized. #139 closed as incorporated in
+#152, not independently merged. No other open issue or PR on December 27.
+
+### Separate later release preparation — December 27
+
+Original GitHub 0.8.0 tagged commit `964fe9a7fa2026c0b6fbc5746049da78f3721858`;
+main `4de7bba8fe20b2a3e1cd39bfa93607de06a3e36a` is 106 commits ahead. PyPI
+still 0.7.2, no 0.8.0 files. Do not rebuild main under the historical version.
+Use only validated historical asset hashes documented in
+[release readiness](docs/release-readiness.md). PyPI upload authorization/access
+remains blocked; no publication or upload retry.
+
+Main Tests [50643498697](https://github.com/z3z1ma/target-bigquery/actions/runs/50643498697)
+and scheduled 3.14 canary [50821952687](https://github.com/z3z1ma/target-bigquery/actions/runs/50821952687)
+green. A later release needs a distinct version, consistent lockfile and
+changelog, upgrade notes, exact-head Python matrix, rebuilt and verified
+artifacts, and registry verification. Main CI is not a new release receipt.
+Any live ingestion/restart qualification is separate from offline and package
+validation.
