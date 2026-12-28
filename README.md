@@ -417,9 +417,13 @@ Before a denormalized sink creates or updates its destination or staging table,
 it reads the destination schema. Existing RECORD fields must match the expected
 nested names, order, types and modes, including repeated children. A mismatch
 stops the stream with the destination and field path before those mutations.
-The same check applies to append, upsert and overwrite. A completely new top-level
-field can still be added; a new child inside an existing RECORD requires an
-explicit schema update or migration. Extra historical top-level columns remain
+The same check applies to append, upsert and overwrite. A top-level field whose
+resolved physical name differs from an existing field only by ASCII case also
+stops before mutation; match the existing spelling or migrate explicitly, rather
+than trying to add a duplicate column. This does not rename existing columns or
+change document keys. A completely new top-level field can still be added; a new
+child inside an existing RECORD requires an explicit schema update or migration.
+Extra historical top-level columns remain
 supported. Nested order and mode checks are conservative so whole-STRUCT MERGE
 assignments do not silently change meaning. Metadata access errors stop the load.
 
