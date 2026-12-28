@@ -342,3 +342,17 @@ def test_invalid_physical_name_rejected_before_new_dataset_even_without_transfor
             target, "orders", schema_for({"`key`": {"type": "integer"}}), []
         )
     assert client.events == []
+
+
+def test_update_rechecks_case_mismatch_before_top_level_addition(monkeypatch):
+    fields = SchemaTranslator(SOURCE_SCHEMA, {"snake_case": True}).translated_schema_transformed
+    client = Client(fields)
+    sink = construct(monkeypatch, client)
+    definition = fields[0].to_api_repr()
+    definition["name"] = "PACKET_DATA"
+    client.tables["orders"].schema = [bigquery.SchemaField.from_api_repr(definition)]
+    client.events.clear()
+    with pytest.raises(ValueError, match="physical column case mismatch"):
+        sink.update_schema()
+    assert client.events == [("get", "orders")]
+    assert client.tables["orders"].schema[0].name == "PACKET_DATA"

@@ -65,6 +65,10 @@ MERGE_ORDERING_COLUMNS = ("_sdc_extracted_at", "_sdc_received_at")
 
 logger = logging.getLogger(__name__)
 
+# BigQuery's standard physical column names are ASCII case-insensitive.
+# Do not fold Unicode or JSON-document keys without a separate identity contract.
+_ASCII_COLUMN_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
 
 _RETRYABLE_LOOKUP_REASONS = frozenset(
     {"rateLimitExceeded", "backendError", "internalError", "badGateway"}
@@ -607,7 +611,7 @@ class BaseBigQuerySink(BatchSink):
         self.increment_jobs_enqueued = target.increment_jobs_enqueued
 
     def _validate_existing_nested_schema(self) -> None:
-        """Check existing nested fields before destination or staging mutations."""
+        """Check existing physical names and nested fields before destination or staging mutations."""
         self.table.get_resolved_schema(self.apply_transforms)
         try:
             existing = self._get_bigquery_client().get_table(self.table.as_ref())
@@ -645,10 +649,19 @@ class BaseBigQuerySink(BatchSink):
             for child, current in zip(wanted.fields, actual.fields, strict=True):
                 compare(child, current, f"{path}[{child.name!r}]")
 
-        current_fields = {field.name: field for field in existing}
+        current_fields = {field.name.translate(_ASCII_COLUMN_CASE): field for field in existing}
         for wanted in expected:
-            actual = current_fields.get(wanted.name)
-            if actual is not None and "RECORD" in (field_type(wanted), field_type(actual)):
+            actual = current_fields.get(wanted.name.translate(_ASCII_COLUMN_CASE))
+            if actual is None:
+                continue
+            if actual.name != wanted.name:
+                raise ValueError(
+                    f"Destination {self.table}: physical column case mismatch at $: "
+                    f"existing {actual.name!r}, expected {wanted.name!r}. "
+                    "BigQuery column names are case-insensitive. Match the existing column "
+                    "spelling or migrate explicitly before loading."
+                )
+            if "RECORD" in (field_type(wanted), field_type(actual)):
                 compare(wanted, actual, f"$[{wanted.name!r}]")
 
     def _create_overwrite_table(self) -> None:
@@ -1238,9 +1251,8 @@ class SchemaTranslator:
                 names = self._transformed_names((field.name for field in fields), path)
                 # Physical columns are case-insensitive; JSON document keys are not.
                 sources: dict[str, str] = {}
-                ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
                 for name in names.values():
-                    key = name.translate(ascii_lower)
+                    key = name.translate(_ASCII_COLUMN_CASE)
                     if key in sources:
                         raise ValueError(
                             f"Physical column case collision at {path}: {sources[key]!r} and "
