@@ -62,6 +62,24 @@ target-bigquery = "target_bigquery.target:TargetBigQuery.cli"
 packages = ["target_bigquery"]
 exclude = ["target_bigquery/tests"]
 
+# Ship source, tests, user documentation and the reproducible environment;
+# leave repository operational records and local scratch files out of releases.
+[tool.hatch.build.targets.sdist]
+only-include = [
+  "target_bigquery",
+  "docs",
+  "input/tap-carbon-intensity.jsonl",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE",
+  "pyproject.toml",
+  "uv.lock",
+  "meltano.yml",
+  "tach.toml",
+  ".gitignore",
+]
+exclude = ["**/__pycache__/**", "**/*.pyc", "**/.pytest_cache/**"]
+
 [tool.uv]
 exclude-newer = "7 days"
 constraint-dependencies = [
