@@ -52,3 +52,51 @@ jobs:
         run: uv run --frozen ruff check .
       - name: Run complete offline suite
         run: uv run --frozen pytest --benchmark-disable
+
+      - name: Verify distribution contents
+        if: matrix.py_version == '3.12'
+        run: |
+          uv build --no-sources --out-dir "$RUNNER_TEMP/target-bigquery-dist"
+          python - "$RUNNER_TEMP/target-bigquery-dist" <<'PY'
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          dist = Path(sys.argv[1])
+          sdists = list(dist.glob("*.tar.gz"))
+          wheels = list(dist.glob("*.whl"))
+          assert len(sdists) == len(wheels) == 1
+          with tarfile.open(sdists[0]) as archive:
+              members = archive.getmembers()
+              assert all(member.isdir() or member.isfile() for member in members)
+              paths = [PurePosixPath(member.name) for member in members]
+              assert all(not path.is_absolute() and ".." not in path.parts for path in paths)
+              assert len({path.parts[0] for path in paths}) == 1
+              files = {
+                  str(PurePosixPath(*path.parts[1:]))
+                  for member, path in zip(members, paths)
+                  if member.isfile()
+              }
+          required = {
+              "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml",
+              "uv.lock", "meltano.yml", "tach.toml", "input/tap-carbon-intensity.jsonl",
+              "PKG-INFO", ".gitignore", "target_bigquery/target.py", "target_bigquery/tests/conftest.py",
+              "docs/capabilities.md",
+          }
+          assert required <= files
+          top_level = {name for name in required if "/" not in name}
+          assert all(
+              name in top_level or name == "input/tap-carbon-intensity.jsonl"
+              or name.startswith(("target_bigquery/", "docs/"))
+              for name in files
+          )
+          with zipfile.ZipFile(wheels[0]) as wheel:
+              names = set(wheel.namelist())
+          assert "target_bigquery/target.py" in names
+          assert all(
+              name.startswith("target_bigquery/") or ".dist-info/" in name
+              for name in names
+          )
+          assert not any(name.startswith("target_bigquery/tests/") for name in names)
+          PY
