@@ -351,7 +351,7 @@ Sources reviewed 2026-11-16; conclusions are specific to documented behavior.
    authorized upload credential or trusted publisher is available; verify hashes
    and installation from PyPI, then close#150. Do not rebuild from later main.
 2. Prepare a separate later release from main, with its own version, lock entry, changelog, upgrade notes, exact-head CI and artifact hashes. No later release is tagged or published. See the December 27 entry below.
-3. Existing-table case-only name reconciliation remains a distinct offline-review candidate; do not infer support from #218.
+3. Completed in [#232](https://github.com/z3z1ma/target-bigquery/pull/232): fail closed on existing denormalized physical-column case conflicts. Automatic case migration or renaming remains unsupported.
 4. Completed in [#167](https://github.com/z3z1ma/target-bigquery/pull/167):
    deterministic failure/restart harness, known query IDs across submission errors,
    and explicit reconciliation guidance. See the delivery entry below.
@@ -1178,13 +1178,14 @@ root and within scalar/repeated RECORDs. A narrow preflight checks ASCII case
 ambiguity among resolved physical siblings before destination mutation, preserving
 names, JSON document key behavior, and independent RECORD namespaces.
 
-Evidence: `.10x/evidence/2026-12-05-physical-column-case.md`. Existing destination
-`Foo` versus incoming `foo` is a separate unresolved reconciliation gate: the
-audit reproduced an additive duplicate request, but cross-method compatible
-handling has not been proven. No casing migration or renaming is included.
+Evidence: `.10x/evidence/2026-12-05-physical-column-case.md`. This initial audit
+also reproduced an additive duplicate request for an existing destination
+`Foo` versus incoming `foo`. That separate failure path is now contained by
+[#232](https://github.com/z3z1ma/target-bigquery/pull/232), as described below.
+No automatic casing migration or renaming is included.
 Merged in [#218](https://github.com/z3z1ma/target-bigquery/pull/218)
 as `daec44975c5badc88534efd4d6334f8e7664f3c6`; current-main Tests and canary
-passed. Existing destination case reconciliation is separate from this fix.
+passed. Existing-destination case conflict containment was delivered separately in #232.
 
 ### Delivered — December 16–20 maintenance
 
@@ -1220,3 +1221,29 @@ changelog, upgrade notes, exact-head Python matrix, rebuilt and verified
 artifacts, and registry verification. Main CI is not a new release receipt.
 Any live ingestion/restart qualification is separate from offline and package
 validation.
+
+
+### Delivered — December 28–29 maintenance
+
+- [#232](https://github.com/z3z1ma/target-bigquery/pull/232), merged as
+  `dd1a772`: reject an incoming denormalized physical column whose ASCII-case
+  spelling conflicts with an existing sibling, including nested and repeated
+  RECORDs. Validate before mutation and again when updating against a reread
+  schema. The offline Singer CLI regression covers 72 combinations across four
+  methods, three write modes, three column shapes and two transform profiles.
+  Existing names are not silently renamed; exact spelling and JSON keys remain
+  unchanged. [Post-merge Tests 52323107927](https://github.com/z3z1ma/target-bigquery/actions/runs/52323107927)
+  passed Python 3.10–3.12. No live BigQuery migration is implied.
+- [#233](https://github.com/z3z1ma/target-bigquery/pull/233), merged as
+  `dabb1e6`: explicit source-distribution include list and a CI archive-content
+  check preserve source, tests, user docs, reproducible lock and example
+  inputs without repository-only records. Offline artifact build reduced the
+  source archive from 177 to 75 files; all wheel entries were unchanged. Both
+  install formats, strict metadata checks and 276 extracted-source tests
+  passed. [Exact PR Tests 52546708011](https://github.com/z3z1ma/target-bigquery/actions/runs/52546708011)
+  passed the full Python 3.10–3.12 matrix and the new packaging gate. Final-main
+  verification follows normal CI; this is not a release.
+- The open release issue [#150](https://github.com/z3z1ma/target-bigquery/issues/150)
+  remains unresolved: PyPI is still 0.7.2. Do not upload subsequent main as the
+  historical 0.8.0 version. A later release must be separately versioned and
+  verified from its final commit.
