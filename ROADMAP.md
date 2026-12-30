@@ -1241,9 +1241,24 @@ validation.
   source archive from 177 to 75 files; all wheel entries were unchanged. Both
   install formats, strict metadata checks and 276 extracted-source tests
   passed. [Exact PR Tests 52546708011](https://github.com/z3z1ma/target-bigquery/actions/runs/52546708011)
-  passed the full Python 3.10–3.12 matrix and the new packaging gate. Final-main
-  verification follows normal CI; this is not a release.
+  passed the full Python 3.10–3.12 matrix and the new packaging gate.
+  [Post-merge Tests 52552762372](https://github.com/z3z1ma/target-bigquery/actions/runs/52552762372)
+  also passed all three versions and the packaging gate; this is not a release.
 - The open release issue [#150](https://github.com/z3z1ma/target-bigquery/issues/150)
   remains unresolved: PyPI is still 0.7.2. Do not upload subsequent main as the
   historical 0.8.0 version. A later release must be separately versioned and
   verified from its final commit.
+
+### Candidate — extend frozen Python compatibility checks, December 30
+
+Exact main `b9c751fd9473b285802fc59a1f19844e767779e3`: fresh frozen
+installs on CPython 3.13.18 and 3.14.11 each pass dependency checks,
+CLI metadata, lint and 883 selected offline tests (15 skipped). The
+91 real-process cases remain outside that local result due to the runner's
+AF_UNIX socket restriction. Extend the ordinary CI matrix to run the
+**complete** offline suite on 3.13 and 3.14 as well as 3.10–3.12, with
+fail-fast disabled so all five results are visible. Preserve the separate
+weekly fresh-dependency 3.14 canary. Python 3.14 changes the default POSIX
+multiprocessing start method; do not claim complete support until the
+new exact-head matrix passes, including the existing real-process tests.
+No runtime, dependency, version, or publish change in this candidate.
