@@ -1,9 +1,9 @@
 # Maintained roadmap
 
-Updated: 2026-12-27. Owner: repository maintainer (execution delegated to Codex).
-Current main: `4de7bba8fe20b2a3e1cd39bfa93607de06a3e36a` (2026-12-27 review).
+Updated: 2026-12-31. Owner: repository maintainer (execution delegated to Codex).
+Reviewed main: `32f9c1e49409709509c3a61814887abf7630b25e` (2026-12-31).
 The November baseline `c0acf83` and historical `.10x` records remain evidence.
-**Current inventory: one open issue (#150), zero open PRs.**
+**Before this change: one open issue (#150), zero open PRs.**
 
 ## Operating rules
 
@@ -35,7 +35,7 @@ Issues, comments, PR diffs, source and tests were inspected; the table records a
 | [#148](https://github.com/z3z1ma/target-bigquery/issues/148) cleanup hang | Confirmed unbounded client waits in `core.py:merge_table/clean_up`; upstream reproduction supports the report. The report uses 0.7.2 but the unbounded calls remain on main. | Done: #157 merged (`9864f87`), including failure tests and diagnostics. |
 | [#141](https://github.com/z3z1ma/target-bigquery/issues/141) JSON | Confirmed compatibility bug, not a configuration misunderstanding. Resolver v2 emits JSON; protobuf expects string; denormalized `process_record` passes dicts to `ParseDict`. | Done: #160 merged (`a12cf40`), retaining #140 contribution and expanded coverage. |
 | [#134](https://github.com/z3z1ma/target-bigquery/issues/134) overwrite layout | Confirmed regression: initial table creation uses partitioning, replacement CTAS omits it. Separately, deliberately changing a pre-existing physical layout requires migration. | Done: #152 merged as e9709ec after live gate and exact-head CI passed. |
-| [#150](https://github.com/z3z1ma/target-bigquery/issues/150) release | Valid maintenance request, not a runtime defect. PyPI remains 0.7.2; GitHub tag 0.8.0 is published, but current main is 106 commits ahead and still declares 0.8.0. | Publish only the original tested 0.8.0 release assets when authorized credentials or a configured trusted publisher are available. A later version is a separate release. Keep #150 open until PyPI publication verified. |
+| [#150](https://github.com/z3z1ma/target-bigquery/issues/150) release | Valid maintenance request, not a runtime defect. PyPI remains 0.7.2; GitHub tag 0.8.0 is published, but the reviewed main is 111 commits ahead and still declares 0.8.0. | Publish only the original tested 0.8.0 release assets when authorized credentials or a configured trusted publisher are available. A later version is a separate release. Keep #150 open until PyPI publication verified. |
 | [#149](https://github.com/z3z1ma/target-bigquery/pull/149) `ee32bff2` | Correct direction: submission/result timeout for MERGE/overwrite. Missing timeout-failure/state tests, job-ID diagnostics and config/docs scope. Generated-view query still unbounded. CI run 39289842637 is `action_required`. | Incorporated with original authorship into merged #157; closed. |
 | [#140](https://github.com/z3z1ma/target-bigquery/pull/140) `1841adf9` | Schema-guided recursive serialization appears sound. Existing tests cover objects, repeated JSON, nested JSON and protobuf parsing. Helper mutates its input. CI run 31814907445 failed. | Incorporated with original authorship into merged #160; closed. Separate nested-name/collision work is #159. |
 | [#139](https://github.com/z3z1ma/target-bigquery/pull/139) `b4a5c595` | Valid layout implementation. Validation runs after `create_target` and schema mutation; range partitioning can be mistaken for unpartitioned. Original repeated mock assertion does not execute two cleanup cycles. | Closed as incorporated through merged #152; contributor commits retained. |
@@ -1249,16 +1249,35 @@ validation.
   historical 0.8.0 version. A later release must be separately versioned and
   verified from its final commit.
 
-### Candidate — extend frozen Python compatibility checks, December 30
+### Delivered — frozen Python compatibility matrix, December 30
 
-Exact main `b9c751fd9473b285802fc59a1f19844e767779e3`: fresh frozen
-installs on CPython 3.13.18 and 3.14.11 each pass dependency checks,
-CLI metadata, lint and 883 selected offline tests (15 skipped). The
-91 real-process cases remain outside that local result due to the runner's
-AF_UNIX socket restriction. Extend the ordinary CI matrix to run the
-**complete** offline suite on 3.13 and 3.14 as well as 3.10–3.12, with
-fail-fast disabled so all five results are visible. Preserve the separate
-weekly fresh-dependency 3.14 canary. Python 3.14 changes the default POSIX
-multiprocessing start method; do not claim complete support until the
-new exact-head matrix passes, including the existing real-process tests.
-No runtime, dependency, version, or publish change in this candidate.
+[#235](https://github.com/z3z1ma/target-bigquery/pull/235) landed as
+`32f9c1e`. [PR Tests](https://github.com/z3z1ma/target-bigquery/actions/runs/52778599811)
+and [post-merge Tests](https://github.com/z3z1ma/target-bigquery/actions/runs/52782162305)
+passed all five Python jobs (3.10–3.14), including the real-process tests and
+the 3.12 archive check. The weekly fresh-dependency 3.14 canary stays separate.
+
+### Installed CLI compatibility — December 31
+
+On that exact main, the wheel installed under Python 3.14, but
+`target-bigquery --about --format json` listed only 3.10, 3.11 and 3.12.
+The Singer SDK derives this field from distribution classifiers. Add the two
+tested versions and verify both the wheel and source install outside the
+checkout on the oldest and newest matrix versions.
+
+- Use only the locked runtime dependencies, not the editable project or dev
+  group. Check dependency consistency, import location, command identity,
+  distribution and SDK versions, and all five reported Python versions.
+- Local CPython 3.10.22 and 3.14.11 checks passed for both install formats
+  with SDK 0.54.5. The 3.12 archive check remains in place. Wait for the
+  exact-head CI matrix before recording this gate as delivered.
+- For new environments prefer Python 3.11 or later. Python 3.10 still passes
+  the locked checks, but Google client libraries warn about support there.
+  Test current dependencies separately before widening the Singer SDK range;
+  recheck sink draining and checkpoint emission on any SDK upgrade.
+
+No runtime, dependency bounds or release version changed. The distribution
+is `z3-target-bigquery`, not the command name. PyPI still lists 0.7.2;
+[#150](https://github.com/z3z1ma/target-bigquery/issues/150) remains open.
+A later release needs a distinct version and fresh install verification.
+Never upload these test builds as the historical GitHub 0.8.0 release.
