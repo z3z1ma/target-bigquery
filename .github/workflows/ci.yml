@@ -101,3 +101,40 @@ jobs:
           )
           assert not any(name.startswith("target_bigquery/tests/") for name in names)
           PY
+
+      - name: Check installed wheel and sdist CLI metadata
+        if: matrix.py_version == '3.10' || matrix.py_version == '3.14'
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/installed-target.XXXXXX")"
+          uv build --no-sources --out-dir "$work/dist"
+          uv export --frozen --no-dev --no-emit-project --quiet --output-file "$work/runtime.txt"
+          version="$(uv version --short --frozen)"
+
+          # Keep the checkout and editable dev install out of both smoke tests.
+          cd "$work"
+          unset PYTHONPATH
+          for artifact in dist/*.whl dist/*.tar.gz; do
+            env_dir="$work/env-${artifact##*.}"
+            uv venv --python "$PYTHON_VERSION" "$env_dir"
+            uv pip install --python "$env_dir/bin/python" --require-hashes -r runtime.txt
+            uv pip install --python "$env_dir/bin/python" --no-deps "$artifact"
+            uv pip check --python "$env_dir/bin/python"
+            "$env_dir/bin/target-bigquery" --about --format json > about.json
+            "$env_dir/bin/python" -I - "$version" "$PYTHON_VERSION" <<'PY'
+          import json
+          import sys
+          from importlib.metadata import version
+          from pathlib import Path
+
+          import target_bigquery
+
+          about = json.loads(Path("about.json").read_text())
+          assert Path(target_bigquery.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+          assert f"{sys.version_info.major}.{sys.version_info.minor}" == sys.argv[2]
+          assert about["name"] == "target-bigquery"
+          assert about["version"] == version("z3-target-bigquery") == sys.argv[1]
+          assert about["sdk_version"] == version("singer-sdk")
+          assert set(about["supported_python_versions"]) == {"3.10", "3.11", "3.12", "3.13", "3.14"}
+          PY
+          done
