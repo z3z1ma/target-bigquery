@@ -109,7 +109,7 @@ jobs:
           work="$(mktemp -d "$RUNNER_TEMP/installed-target.XXXXXX")"
           uv build --no-sources --out-dir "$work/dist"
           uv export --frozen --no-dev --no-emit-project --quiet --output-file "$work/runtime.txt"
-          version="$(uv version --short --frozen)"
+          version="$(uv version --short --frozen --color never)"
 
           # Keep the checkout and editable dev install out of both smoke tests.
           cd "$work"
