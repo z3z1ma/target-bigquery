@@ -134,7 +134,7 @@ class BigQueryBatchJobSink(BaseBigQuerySink):
             "write_disposition": bigquery.WriteDisposition.WRITE_APPEND,
         }
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.buffer = Compressor()
 

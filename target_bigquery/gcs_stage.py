@@ -248,7 +248,7 @@ class BigQueryGcsStagingSink(BaseBigQuerySink):
         self._load_pending_uris()
         super().clean_up()
 
-    def as_bucket(self, **kwargs) -> storage.Bucket:
+    def as_bucket(self, **kwargs: Any) -> storage.Bucket:
         """Returns a Bucket instance for this GCS specification."""
         bucket = storage.Bucket(client=self.client, name=self.bucket_name)
         config = {**self.default_bucket_options(), **kwargs}
