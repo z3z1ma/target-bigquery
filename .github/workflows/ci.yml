@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "**.py"
+      - "target_bigquery/py.typed"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/ci.yml"
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - "**.py"
+      - "target_bigquery/py.typed"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/ci.yml"
@@ -83,7 +85,7 @@ jobs:
               "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml",
               "uv.lock", "meltano.yml", "tach.toml", "input/tap-carbon-intensity.jsonl",
               "PKG-INFO", ".gitignore", "target_bigquery/target.py", "target_bigquery/tests/conftest.py",
-              "docs/capabilities.md",
+              "docs/capabilities.md", "target_bigquery/py.typed",
           }
           assert required <= files
           top_level = {name for name in required if "/" not in name}
@@ -94,7 +96,7 @@ jobs:
           )
           with zipfile.ZipFile(wheels[0]) as wheel:
               names = set(wheel.namelist())
-          assert "target_bigquery/target.py" in names
+          assert {"target_bigquery/target.py", "target_bigquery/py.typed"} <= names
           assert all(
               name.startswith("target_bigquery/") or ".dist-info/" in name
               for name in names
@@ -102,7 +104,7 @@ jobs:
           assert not any(name.startswith("target_bigquery/tests/") for name in names)
           PY
 
-      - name: Check installed wheel and sdist CLI metadata
+      - name: Check installed wheel and sdist CLI metadata and types
         if: matrix.py_version == '3.10' || matrix.py_version == '3.14'
         run: |
           set -euo pipefail
@@ -112,8 +114,19 @@ jobs:
           version="$(uv version --short --frozen --color never)"
 
           # Keep the checkout and editable dev install out of both smoke tests.
+          checker="$PWD/.venv/bin/python"
           cd "$work"
-          unset PYTHONPATH
+          unset PYTHONPATH MYPYPATH
+          cat > consumer.py <<'PY'
+          from target_bigquery.core import BaseBigQuerySink
+          from target_bigquery.target import TargetBigQuery
+
+
+          def select(target: TargetBigQuery) -> type[BaseBigQuerySink]:
+              # Strict mode rejects the unused ignore if this parameter regresses to Any.
+              target.get_sink_class(101)  # type: ignore[arg-type]
+              return target.get_sink_class("orders")
+          PY
           for artifact in dist/*.whl dist/*.tar.gz; do
             env_dir="$work/env-${artifact##*.}"
             uv venv --python "$PYTHON_VERSION" "$env_dir"
@@ -137,4 +150,6 @@ jobs:
           assert about["sdk_version"] == version("singer-sdk")
           assert set(about["supported_python_versions"]) == {"3.10", "3.11", "3.12", "3.13", "3.14"}
           PY
+            "$checker" -I -m mypy --strict --disallow-any-expr \
+              --python-executable "$env_dir/bin/python" consumer.py
           done

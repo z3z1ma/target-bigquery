@@ -479,7 +479,7 @@ class TargetBigQuery(Target):
         ),
     ).to_dict()
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._destination_owners: dict[tuple[str, str, str], tuple[str, str]] = {}
         self.max_parallelism = 1
@@ -508,7 +508,7 @@ class TargetBigQuery(Target):
             self.config["project"],
         )
 
-        def worker_factory():
+        def worker_factory() -> BaseWorker:
             ext_id = uuid.uuid4().hex
             notifier = self.error_notifier
             if self.par_typ is ParType.PROCESS:
@@ -662,7 +662,7 @@ class TargetBigQuery(Target):
     # the Process, Pipe, and Queue classes as protocols which can be duck-typed.
 
     def get_parallelization_components(
-        self, default=ParType.THREAD
+        self, default: ParType = ParType.THREAD
     ) -> tuple[
         type[Any],
         Callable[[bool], tuple[Any, Any]],

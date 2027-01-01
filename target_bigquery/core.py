@@ -27,7 +27,7 @@ try:
 except ImportError:
     from functools import lru_cache as cache
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from copy import copy
 from dataclasses import dataclass, field
@@ -354,7 +354,7 @@ class BigQueryTable:
         """Returns a DatasetReference for this table."""
         return bigquery.DatasetReference(self.project, self.dataset)
 
-    def as_table(self, apply_transforms: bool = False, **kwargs) -> bigquery.Table:
+    def as_table(self, apply_transforms: bool = False, **kwargs: Any) -> bigquery.Table:
         """Returns a Table instance for this table."""
         if hasattr(self, "_table"):
             return self._table
@@ -368,7 +368,7 @@ class BigQueryTable:
             setattr(table, option, value)
         return table
 
-    def as_dataset(self, **kwargs) -> bigquery.Dataset:
+    def as_dataset(self, **kwargs: Any) -> bigquery.Dataset:
         """Returns a Dataset instance for this dataset."""
         dataset = bigquery.Dataset(self.as_dataset_ref())
         config = {**self.default_dataset_options(), **kwargs}
@@ -380,7 +380,7 @@ class BigQueryTable:
         self,
         client: bigquery.Client,
         apply_transforms: bool = False,
-        **kwargs,
+        **kwargs: dict[str, Any],
     ) -> bool:
         """Creates a dataset and table for this table.
 
@@ -1149,7 +1149,7 @@ class Denormalized:
 
 
 @contextmanager
-def augmented_syspath(new_paths: Iterable[str] | None = None):
+def augmented_syspath(new_paths: Iterable[str] | None = None) -> Iterator[None]:
     """Context manager to temporarily add paths to sys.path."""
     original_sys_path = sys.path
     if new_paths is not None:
@@ -1736,7 +1736,7 @@ def transform_column_name(
     add_underscore_when_invalid: bool = False,
     snake_case: bool = False,
     replace_period_with_underscore: bool = False,
-    **kwargs,
+    **kwargs: Any,
 ) -> str:
     """Transform a column name to a valid BigQuery column name.
     kwargs is here to handle unspecified column tranforms, this can become an issue if config is added in main

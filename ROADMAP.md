@@ -1,7 +1,7 @@
 # Maintained roadmap
 
-Updated: 2026-12-31. Owner: repository maintainer (execution delegated to Codex).
-Reviewed main: `32f9c1e49409709509c3a61814887abf7630b25e` (2026-12-31).
+Updated: 2027-01-01. Owner: repository maintainer (execution delegated to Codex).
+Reviewed main: `89920b04e1a01a9be5c9746e28be1cbfb8da57fa` (2027-01-01).
 The November baseline `c0acf83` and historical `.10x` records remain evidence.
 **Before this change: one open issue (#150), zero open PRs.**
 
@@ -1281,3 +1281,34 @@ is `z3-target-bigquery`, not the command name. PyPI still lists 0.7.2;
 [#150](https://github.com/z3z1ma/target-bigquery/issues/150) remains open.
 A later release needs a distinct version and fresh install verification.
 Never upload these test builds as the historical GitHub 0.8.0 release.
+
+### Delivered: installed CLI version reporting
+
+[#236](https://github.com/z3z1ma/target-bigquery/pull/236) merged as
+`89920b0`. [PR checks](https://github.com/z3z1ma/target-bigquery/actions/runs/52994465089)
+and [main checks](https://github.com/z3z1ma/target-bigquery/actions/runs/53003193483)
+passed on Python 3.10–3.14, including both isolated package installs at the
+endpoints. This is source and CI evidence, not a PyPI release.
+
+### Installed Python types: January 1
+
+The wheel on `89920b0` advertises `Typing :: Typed` but omits the
+[inline typing marker](https://typing.python.org/en/latest/spec/distributing.html).
+An external mypy consumer sees untyped imports and misses an invalid integer
+stream name. Include the marker in both archives, annotate the remaining
+untyped signatures, and check the installed package from outside the checkout.
+Dynamic SDK arguments remain dynamic; this does not promise a fully strict API.
+
+- Local Python 3.10 and 3.14: 515 selected offline tests passed on each.
+  All 12 runtime modules passed mypy with `--disallow-untyped-defs`.
+  A separate consumer imported all four sink families and caught eight
+  deliberate typing errors in each wheel and source install.
+- Check both archive contents and the external consumer in CI. Require
+  the existing full matrix, including real-process tests, before merging.
+- Keep Singer SDK 0.54.5 locked. A separate 0.55.0 experiment exposed
+  assumptions in tests about dotenv discovery, termination initialization
+  and JSON whitespace. Validate checkpoint contents and failed-write
+  suppression, not a particular JSON rendering, before changing that bound.
+
+The release gate in [#150](https://github.com/z3z1ma/target-bigquery/issues/150)
+is unchanged. Do not reuse the historical 0.8.0 version for current main.
