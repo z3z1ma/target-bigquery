@@ -98,7 +98,7 @@ def test_view_table_collision_rejected_before_second_sink_mutation(invoke, names
     first = names[0].lower().replace("-", "_")
     assert mutations == [("table", first), ("view", first + "_view")]
     assert not invalid and not loads
-    assert '"done": true' not in result.output
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize("names", [["Foo-Bar", "other"], ["Foo-Bar", "Foo-Bar"]])
@@ -107,7 +107,7 @@ def test_distinct_and_same_stream_controls(invoke, names):
     assert result.exit_code == 0, (result.exception, mutations, invalid)
     assert sum(len(rows) for _, rows in loads) == 2
     assert not invalid
-    assert '"done": true' in result.output
+    assert json.loads(result.stdout)["done"] is True
 
 
 @pytest.mark.parametrize("config", [{"generate_view": False}, {"denormalized": True}])
@@ -116,7 +116,7 @@ def test_no_view_reservation_when_no_view_is_generated(invoke, config):
     assert result.exit_code == 0, result.exception
     assert all(kind == "table" for kind, _ in mutations)
     assert not invalid and len(loads) == 2
-    assert '"done": true' in result.output
+    assert json.loads(result.stdout)["done"] is True
 
 
 def test_same_stream_kind_is_not_interchangeable():

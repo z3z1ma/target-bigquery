@@ -1,7 +1,7 @@
 # Maintained roadmap
 
-Updated: 2027-01-01. Owner: repository maintainer (execution delegated to Codex).
-Reviewed main: `89920b04e1a01a9be5c9746e28be1cbfb8da57fa` (2027-01-01).
+Updated: 2027-01-02. Owner: repository maintainer (execution delegated to Codex).
+Reviewed main: `6ff8161de25004cf3b66b80914adad763f7dd583` (2027-01-02).
 The November baseline `c0acf83` and historical `.10x` records remain evidence.
 **Before this change: one open issue (#150), zero open PRs.**
 
@@ -35,7 +35,7 @@ Issues, comments, PR diffs, source and tests were inspected; the table records a
 | [#148](https://github.com/z3z1ma/target-bigquery/issues/148) cleanup hang | Confirmed unbounded client waits in `core.py:merge_table/clean_up`; upstream reproduction supports the report. The report uses 0.7.2 but the unbounded calls remain on main. | Done: #157 merged (`9864f87`), including failure tests and diagnostics. |
 | [#141](https://github.com/z3z1ma/target-bigquery/issues/141) JSON | Confirmed compatibility bug, not a configuration misunderstanding. Resolver v2 emits JSON; protobuf expects string; denormalized `process_record` passes dicts to `ParseDict`. | Done: #160 merged (`a12cf40`), retaining #140 contribution and expanded coverage. |
 | [#134](https://github.com/z3z1ma/target-bigquery/issues/134) overwrite layout | Confirmed regression: initial table creation uses partitioning, replacement CTAS omits it. Separately, deliberately changing a pre-existing physical layout requires migration. | Done: #152 merged as e9709ec after live gate and exact-head CI passed. |
-| [#150](https://github.com/z3z1ma/target-bigquery/issues/150) release | Valid maintenance request, not a runtime defect. PyPI remains 0.7.2; GitHub tag 0.8.0 is published, but the reviewed main is 111 commits ahead and still declares 0.8.0. | Publish only the original tested 0.8.0 release assets when authorized credentials or a configured trusted publisher are available. A later version is a separate release. Keep #150 open until PyPI publication verified. |
+| [#150](https://github.com/z3z1ma/target-bigquery/issues/150) release | Valid maintenance request, not a runtime defect. PyPI remains 0.7.2; GitHub tag 0.8.0 is published, but the reviewed main is 113 commits ahead and still declares 0.8.0. | Publish only the original tested 0.8.0 release assets when authorized credentials or a configured trusted publisher are available. A later version is a separate release. Keep #150 open until PyPI publication verified. |
 | [#149](https://github.com/z3z1ma/target-bigquery/pull/149) `ee32bff2` | Correct direction: submission/result timeout for MERGE/overwrite. Missing timeout-failure/state tests, job-ID diagnostics and config/docs scope. Generated-view query still unbounded. CI run 39289842637 is `action_required`. | Incorporated with original authorship into merged #157; closed. |
 | [#140](https://github.com/z3z1ma/target-bigquery/pull/140) `1841adf9` | Schema-guided recursive serialization appears sound. Existing tests cover objects, repeated JSON, nested JSON and protobuf parsing. Helper mutates its input. CI run 31814907445 failed. | Incorporated with original authorship into merged #160; closed. Separate nested-name/collision work is #159. |
 | [#139](https://github.com/z3z1ma/target-bigquery/pull/139) `b4a5c595` | Valid layout implementation. Validation runs after `create_target` and schema mutation; range partitioning can be mistaken for unpartitioned. Original repeated mock assertion does not execute two cleanup cycles. | Closed as incorporated through merged #152; contributor commits retained. |
@@ -1312,3 +1312,34 @@ Dynamic SDK arguments remain dynamic; this does not promise a fully strict API.
 
 The release gate in [#150](https://github.com/z3z1ma/target-bigquery/issues/150)
 is unchanged. Do not reuse the historical 0.8.0 version for current main.
+
+### Delivered: installed Python types
+
+[#237](https://github.com/z3z1ma/target-bigquery/pull/237) merged as
+`6ff8161`. All five [main jobs](https://github.com/z3z1ma/target-bigquery/actions/runs/53159916999)
+passed, including wheel and source consumer checks on Python 3.10 and 3.14.
+This does not change the publication status of #150.
+
+### Checkpoint output: January 2
+
+[Singer targets](https://sdk.meltano.com/en/latest/implementation/state.html#target-state-output)
+emit committed state on stdout. For collision fixtures with no prior committed
+batch, require empty stdout on rejection. For successful single-checkpoint
+fixtures, parse one JSON object and require a boolean `done`. Mixed output and
+a literal substring cannot establish either property.
+
+- In temporary copies of `6ff8161`, injecting compact `{"done":true}` into
+  rejected CLI results went undetected in all 125 cases, including a custom
+  destination with no state assertion. The revised tests caught every injected
+  checkpoint and all 16 other cases passed. This is a test gap, not evidence
+  that the target actually emitted premature state.
+- On Python 3.10 and 3.14, 528 selected offline tests passed with the locked
+  SDK 0.54.5 and again with an isolated SDK 0.55.0 / simpleeval 1.0.8 overlay.
+  Keep the bound and lock unchanged. Require the full locked matrix before
+  merging, including process workers.
+- Before a separate [SDK 0.55.0](https://github.com/meltano/sdk/releases/tag/v0.55.0)
+  upgrade, resolve the two `key_properties` type mismatches at the SDK
+  boundary. Test key order, empty versus absent keys, repeated signals and
+  failed final drains. The SDK's optional destination-state capability is
+  not enabled here. Neither [stream offsets](https://docs.cloud.google.com/bigquery/docs/write-api-grpc)
+  nor a staging strategy alone proves target-wide replay safety.
