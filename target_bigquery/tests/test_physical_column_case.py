@@ -140,7 +140,7 @@ def test_declared_case_collision_precedes_mutation(invoke, level, transforms, ve
     if level != "top":
         assert "['rows']" in str(result.exception)
     assert not mutations and not loads
-    assert '"done": true' not in result.output
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize(
@@ -172,7 +172,8 @@ def test_valid_fields_and_document_keys_still_load(invoke, control):
             record["Other"] = None
     result, mutations, loads = invoke(props, record, **kwargs)
     assert result.exit_code == 0, (result.exception, result.output)
-    assert len(loads) == 1 and '"done": true' in result.output
+    assert len(loads) == 1
+    assert json.loads(result.stdout)["done"] is True
     body = loads[0]["data"] if control == "fixed" else loads[0]
     assert all(body[key] == value for key, value in record.items())
 
@@ -223,7 +224,7 @@ def test_existing_case_mismatch_fails_before_mutation(
     assert "case mismatch" in str(result.exception)
     assert "'Foo'" in str(result.exception) and "'foo'" in str(result.exception)
     assert not mutations and not loads
-    assert '"done": true' not in result.output
+    assert result.stdout == ""
 
 
 def test_matching_transformed_spelling_and_historical_columns_allow_additions(invoke):
@@ -237,7 +238,8 @@ def test_matching_transformed_spelling_and_historical_columns_allow_additions(in
         ],
     )
     assert result.exit_code == 0, (result.exception, result.output)
-    assert len(loads) == 1 and '"done": true' in result.output
+    assert len(loads) == 1
+    assert json.loads(result.stdout)["done"] is True
     assert loads[0]["foo"] == 7 and loads[0]["other"] is None
     assert len(mutations) == 1 and mutations[0][0] == "update"
     fields = [f["name"] for f in mutations[0][1]]

@@ -78,7 +78,7 @@ def test_colliding_streams_fail_before_second_sink_mutation(run_streams, denorma
     assert client.events.count(("create", "foo_bar")) == 1
     assert not any(event[0] == "update" for event in client.events)
     assert not loads
-    assert '"done": true' not in result.output
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize("names", [["Foo-Bar", "Foo-Bar"], ["Foo-Bar", "another"]])
@@ -89,7 +89,7 @@ def test_repeated_stream_or_distinct_destinations_still_load(run_streams, names)
     assert {table for table, _ in loads} == (
         {"foo_bar"} if names[0] == names[1] else {"foo_bar", "another"}
     )
-    assert '"done": true' in result.output
+    assert json.loads(result.stdout)["done"] is True
 
 
 def test_custom_table_name_is_used_for_ownership(monkeypatch, run_streams):
@@ -103,6 +103,7 @@ def test_custom_table_name_is_used_for_ownership(monkeypatch, run_streams):
     assert result.exit_code != 0
     assert "project.dataset.custom_destination" in str(result.exception)
     assert not loads
+    assert result.stdout == ""
 
 
 def test_destination_identity_includes_project_and_dataset():

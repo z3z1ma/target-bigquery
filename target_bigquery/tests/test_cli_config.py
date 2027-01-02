@@ -26,7 +26,7 @@ def cli_config(monkeypatch, tmp_path, caplog):
     )
     dotenv = tmp_path / ".env"
     dotenv.write_text("")
-    monkeypatch.setattr(_dict_config, "find_dotenv", lambda: str(dotenv))
+    monkeypatch.setattr(_dict_config, "find_dotenv", lambda *, usecwd=False: str(dotenv))
     observed = []
     initialize = TargetBigQuery.__init__
 

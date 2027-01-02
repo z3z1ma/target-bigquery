@@ -30,6 +30,7 @@ class StagedSink:
 
 def make_target(sinks):
     target = object.__new__(TargetBigQuery)
+    target._is_terminating = False
     target._pending_worker_errors = deque()
     target._process_error_channels = {}
     target._config = {}
